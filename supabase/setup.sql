@@ -1,0 +1,1188 @@
+-- =====================================================================
+-- LOVEGISTIC : schéma de base (étape 1)
+-- À exécuter une seule fois dans Supabase > SQL Editor.
+-- =====================================================================
+
+create extension if not exists pgcrypto;
+
+-- ---------------------------------------------------------------------
+-- Profils utilisateurs
+-- ---------------------------------------------------------------------
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text not null,
+  first_name text default '',
+  last_name text default '',
+  phone text default '',
+  role text not null default 'client' check (role in ('admin','client','logistique')),
+  email_notifications boolean not null default false,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create or replace function public.my_role() returns text
+language sql stable security definer set search_path = public as $$
+  select role from public.profiles where id = auth.uid() and active
+$$;
+
+create or replace function public.is_staff() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce(public.my_role() in ('admin','logistique'), false)
+$$;
+
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce(public.my_role() = 'admin', false)
+$$;
+
+-- Création automatique du profil quand un compte est créé (invitation)
+create or replace function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.profiles (id, email, first_name, last_name, role)
+  values (
+    new.id, new.email,
+    coalesce(new.raw_app_meta_data->>'first_name', ''),
+    coalesce(new.raw_app_meta_data->>'last_name', ''),
+    case
+      when lower(new.email) = 'louisjarry.pro@gmail.com' then 'admin'
+      when new.raw_app_meta_data->>'role' in ('admin','client','logistique') then new.raw_app_meta_data->>'role'
+      else 'client'
+    end
+  )
+  on conflict (id) do nothing;
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- ---------------------------------------------------------------------
+-- Articles, unités individualisées, photos
+-- ---------------------------------------------------------------------
+create table if not exists public.articles (
+  id uuid primary key default gen_random_uuid(),
+  reference text not null unique,
+  name_fr text not null default '',
+  name_en text not null default '',
+  name_pt text not null default '',
+  category text not null default '',
+  subcategory text not null default '',
+  conditioning text default '',      -- Conditionnement / état / DLUO
+  comment text default '',
+  instruction text default '',
+  dluo date,
+  individualized boolean not null default false,
+  qty_good integer not null default 0 check (qty_good >= 0),
+  qty_medium integer not null default 0 check (qty_medium >= 0),
+  qty_bad integer not null default 0 check (qty_bad >= 0),
+  qty_hs integer not null default 0 check (qty_hs >= 0),
+  alert_threshold integer,
+  last_use date,
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.article_units (
+  id uuid primary key default gen_random_uuid(),
+  article_id uuid not null references public.articles(id) on delete cascade,
+  num integer not null check (num between 1 and 999),
+  state text not null default 'bon' check (state in ('bon','moyen','mauvais','hs')),
+  in_stock boolean not null default true,
+  comment text default '',
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  unique (article_id, num)
+);
+
+create table if not exists public.photos (
+  id uuid primary key default gen_random_uuid(),
+  article_id uuid references public.articles(id) on delete cascade,
+  unit_id uuid references public.article_units(id) on delete cascade,
+  url text not null,
+  position integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+-- Quantités physiquement en stock (articles individualisés : calcul depuis les unités)
+create or replace view public.article_stock with (security_invoker = true) as
+select a.id as article_id,
+  case when a.individualized then coalesce(u.good,0) else a.qty_good end as good,
+  case when a.individualized then coalesce(u.medium,0) else a.qty_medium end as medium,
+  case when a.individualized then coalesce(u.bad,0) else a.qty_bad end as bad,
+  case when a.individualized then coalesce(u.hs,0) else a.qty_hs end as hs
+from public.articles a
+left join (
+  select article_id,
+    count(*) filter (where state='bon') as good,
+    count(*) filter (where state='moyen') as medium,
+    count(*) filter (where state='mauvais') as bad,
+    count(*) filter (where state='hs') as hs
+  from public.article_units where active and in_stock group by article_id
+) u on u.article_id = a.id;
+
+-- ---------------------------------------------------------------------
+-- Sites (lieux de livraison / récupération) et favoris
+-- ---------------------------------------------------------------------
+create table if not exists public.sites (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  address text not null,
+  postal_code text default '',
+  city text default '',
+  contact_name text not null,
+  phone text not null,
+  hours text not null,
+  email text default '',
+  comments text default '',
+  created_by uuid references public.profiles(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.site_favorites (
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  site_id uuid not null references public.sites(id) on delete cascade,
+  primary key (user_id, site_id)
+);
+
+-- ---------------------------------------------------------------------
+-- Demandes (requests)
+-- ---------------------------------------------------------------------
+-- Statuts :
+--   reservation      : pré-réservation SuperBock (bloque le stock, pas encore envoyée)
+--   en_demande       : envoyée à Keemia
+--   en_preparation   : prise en compte par Keemia
+--   preparee         : préparation validée (stock déduit) = en attente de livraison
+--   livree           : livrée
+--   recuperee        : récupérée sur site, contrôle retour à faire
+--   terminee         : retour validé (stock réintégré) ou livraison sans retour
+--   annulee
+create sequence if not exists public.request_number_seq start 1001;
+
+create table if not exists public.requests (
+  id uuid primary key default gen_random_uuid(),
+  number integer not null unique default nextval('public.request_number_seq'),
+  title text not null,
+  status text not null default 'reservation' check (status in
+    ('reservation','en_demande','en_preparation','preparee','livree','recuperee','terminee','annulee')),
+  period_mode text not null default 'periode' check (period_mode in ('periode','ponctuelle')),
+  has_delivery boolean not null default true,
+  has_pickup boolean not null default true,
+  delivery_site_id uuid references public.sites(id),
+  delivery_at timestamptz,
+  delivery_installation boolean not null default false,
+  delivery_comment text default '',
+  pickup_site_id uuid references public.sites(id),
+  pickup_at timestamptz,
+  pickup_uninstallation boolean not null default false,
+  pickup_comment text default '',
+  comments text default '',
+  modified_since_ack boolean not null default false,
+  last_change jsonb,
+  created_by uuid not null references public.profiles(id) default auth.uid(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (has_delivery or has_pickup)
+);
+
+create table if not exists public.request_lines (
+  id uuid primary key default gen_random_uuid(),
+  request_id uuid not null references public.requests(id) on delete cascade,
+  article_id uuid not null references public.articles(id),
+  unit_id uuid references public.article_units(id),
+  qty_delivery integer not null default 0 check (qty_delivery >= 0),
+  qty_pickup integer not null default 0 check (qty_pickup >= 0),
+  comment text default '',
+  -- préparation : répartition par état (ou unités attribuées) décidée par Keemia
+  prepared jsonb,
+  -- retour : quantités revenues par état
+  returned jsonb,
+  added_at_return boolean not null default false,
+  position integer not null default 0
+);
+
+create table if not exists public.request_events (
+  id uuid primary key default gen_random_uuid(),
+  request_id uuid not null references public.requests(id) on delete cascade,
+  user_id uuid references public.profiles(id) default auth.uid(),
+  kind text not null,
+  message text default '',
+  data jsonb,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.stock_movements (
+  id uuid primary key default gen_random_uuid(),
+  article_id uuid not null references public.articles(id) on delete cascade,
+  unit_id uuid references public.article_units(id) on delete set null,
+  request_id uuid references public.requests(id) on delete set null,
+  kind text not null,              -- sortie, retour, ajustement, annulation_preparation
+  state text,                      -- bon, moyen, mauvais, hs
+  qty integer not null,
+  note text default '',
+  user_id uuid references public.profiles(id) default auth.uid(),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  title text not null,
+  body text default '',
+  link text default '',
+  read_at timestamptz,
+  emailed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.settings (
+  key text primary key,
+  value jsonb not null
+);
+insert into public.settings(key, value) values ('alert_emails', '[]'::jsonb) on conflict do nothing;
+
+create index if not exists idx_lines_request on public.request_lines(request_id);
+create index if not exists idx_lines_article on public.request_lines(article_id);
+create index if not exists idx_events_request on public.request_events(request_id);
+create index if not exists idx_notif_user on public.notifications(user_id, read_at);
+create index if not exists idx_photos_article on public.photos(article_id);
+create index if not exists idx_units_article on public.article_units(article_id);
+create index if not exists idx_mov_article on public.stock_movements(article_id);
+
+-- ---------------------------------------------------------------------
+-- Sécurité (Row Level Security)
+-- ---------------------------------------------------------------------
+alter table public.profiles enable row level security;
+alter table public.articles enable row level security;
+alter table public.article_units enable row level security;
+alter table public.photos enable row level security;
+alter table public.sites enable row level security;
+alter table public.site_favorites enable row level security;
+alter table public.requests enable row level security;
+alter table public.request_lines enable row level security;
+alter table public.request_events enable row level security;
+alter table public.stock_movements enable row level security;
+alter table public.notifications enable row level security;
+alter table public.settings enable row level security;
+
+-- Profils : chacun voit les profils actifs (pour afficher les noms), modifie le sien ; l'admin modifie tout
+drop policy if exists p_profiles_read on public.profiles;
+create policy p_profiles_read on public.profiles for select to authenticated using (true);
+drop policy if exists p_profiles_update_self on public.profiles;
+create policy p_profiles_update_self on public.profiles for update to authenticated
+  using (id = auth.uid() or public.is_admin())
+  with check (id = auth.uid() or public.is_admin());
+
+-- Empêche un non-admin de changer son propre rôle
+create or replace function public.protect_role() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if (new.role is distinct from old.role or new.active is distinct from old.active) and not public.is_admin() then
+    raise exception 'Seul un administrateur peut changer un rôle';
+  end if;
+  return new;
+end $$;
+drop trigger if exists trg_protect_role on public.profiles;
+create trigger trg_protect_role before update on public.profiles
+  for each row execute function public.protect_role();
+
+-- Stock : lecture pour tous les connectés, écriture Keemia / admin
+drop policy if exists p_articles_read on public.articles;
+create policy p_articles_read on public.articles for select to authenticated using (true);
+drop policy if exists p_articles_write on public.articles;
+create policy p_articles_write on public.articles for all to authenticated using (public.is_staff()) with check (public.is_staff());
+
+drop policy if exists p_units_read on public.article_units;
+create policy p_units_read on public.article_units for select to authenticated using (true);
+drop policy if exists p_units_write on public.article_units;
+create policy p_units_write on public.article_units for all to authenticated using (public.is_staff()) with check (public.is_staff());
+
+drop policy if exists p_photos_read on public.photos;
+create policy p_photos_read on public.photos for select to authenticated using (true);
+drop policy if exists p_photos_write on public.photos;
+create policy p_photos_write on public.photos for all to authenticated using (public.is_staff()) with check (public.is_staff());
+
+-- Sites : tout le monde lit et crée ; modification par le créateur ou Keemia/admin
+drop policy if exists p_sites_read on public.sites;
+create policy p_sites_read on public.sites for select to authenticated using (true);
+drop policy if exists p_sites_insert on public.sites;
+create policy p_sites_insert on public.sites for insert to authenticated with check (true);
+drop policy if exists p_sites_update on public.sites;
+create policy p_sites_update on public.sites for update to authenticated
+  using (created_by = auth.uid() or public.is_staff() or public.my_role() = 'client');
+drop policy if exists p_sites_delete on public.sites;
+create policy p_sites_delete on public.sites for delete to authenticated using (public.is_staff());
+
+drop policy if exists p_fav_all on public.site_favorites;
+create policy p_fav_all on public.site_favorites for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Demandes : lecture pour tous les connectés (un seul client : SuperBock).
+-- Les écritures passent par les fonctions ci-dessous.
+drop policy if exists p_req_read on public.requests;
+create policy p_req_read on public.requests for select to authenticated using (true);
+drop policy if exists p_lines_read on public.request_lines;
+create policy p_lines_read on public.request_lines for select to authenticated using (true);
+drop policy if exists p_events_read on public.request_events;
+create policy p_events_read on public.request_events for select to authenticated using (true);
+drop policy if exists p_mov_read on public.stock_movements;
+create policy p_mov_read on public.stock_movements for select to authenticated using (public.is_staff());
+
+drop policy if exists p_notif_own on public.notifications;
+create policy p_notif_own on public.notifications for select to authenticated using (user_id = auth.uid());
+drop policy if exists p_notif_update on public.notifications;
+create policy p_notif_update on public.notifications for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists p_settings_read on public.settings;
+create policy p_settings_read on public.settings for select to authenticated using (public.is_admin());
+drop policy if exists p_settings_write on public.settings;
+create policy p_settings_write on public.settings for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- ---------------------------------------------------------------------
+-- Fonctions métier
+-- ---------------------------------------------------------------------
+
+-- Fenêtre occupée par une demande : de la livraison à la récupération
+-- (sans récupération : le matériel ne revient pas, la fenêtre est ouverte)
+create or replace function public.req_window(r public.requests)
+returns tstzrange language sql immutable as $$
+  select case
+    when not r.has_delivery then 'empty'::tstzrange
+    else tstzrange(coalesce(r.delivery_at, now()),
+                   case when r.has_pickup and r.pickup_at is not null then r.pickup_at else 'infinity'::timestamptz end,
+                   '[]')
+  end
+$$;
+
+-- Notifie un utilisateur
+create or replace function public.notify(p_user uuid, p_title text, p_body text, p_link text)
+returns void language sql security definer set search_path = public as $$
+  insert into public.notifications(user_id, title, body, link) values (p_user, p_title, p_body, p_link);
+$$;
+
+create or replace function public.notify_role(p_roles text[], p_title text, p_body text, p_link text, p_except uuid default null)
+returns void language sql security definer set search_path = public as $$
+  insert into public.notifications(user_id, title, body, link)
+  select id, p_title, p_body, p_link from public.profiles
+  where active and role = any(p_roles) and (p_except is null or id <> p_except);
+$$;
+
+-- Disponibilité d'un ensemble de lignes sur une fenêtre, en excluant une demande.
+-- Renvoie une ligne par article (ou unité) en conflit, avec les demandes concurrentes.
+create or replace function public.check_availability(
+  p_lines jsonb,            -- [{article_id, unit_id, qty_delivery}]
+  p_delivery_at timestamptz,
+  p_pickup_at timestamptz,
+  p_has_pickup boolean,
+  p_exclude uuid default null
+) returns table (
+  article_id uuid, unit_id uuid, requested integer, available integer, conflicts jsonb
+) language plpgsql stable security definer set search_path = public as $$
+declare
+  w tstzrange := tstzrange(coalesce(p_delivery_at, now()),
+                           case when p_has_pickup and p_pickup_at is not null then p_pickup_at else 'infinity'::timestamptz end, '[]');
+begin
+  return query
+  with wanted as (
+    select (l->>'article_id')::uuid as a_id,
+           nullif(l->>'unit_id','')::uuid as u_id,
+           coalesce((l->>'qty_delivery')::int, 0) as q
+    from jsonb_array_elements(p_lines) l
+  ),
+  wanted_art as (
+    select a_id, sum(q)::int as q from wanted where q > 0 group by a_id
+  ),
+  others as (
+    select r.id, r.number, r.title, r.status, r.created_by, rl.article_id as a_id, rl.unit_id as u_id, rl.qty_delivery as q
+    from public.requests r join public.request_lines rl on rl.request_id = r.id
+    where r.status in ('reservation','en_demande','en_preparation')
+      and r.has_delivery
+      and (p_exclude is null or r.id <> p_exclude)
+      and public.req_window(r) && w
+      and rl.qty_delivery > 0
+  ),
+  art as (
+    select wa.a_id, wa.q,
+      (select (s.good + s.medium + s.bad) from public.article_stock s where s.article_id = wa.a_id)::int as phys,
+      coalesce((select sum(o.q) from others o where o.a_id = wa.a_id), 0)::int as booked
+    from wanted_art wa
+  )
+  select art.a_id, null::uuid, art.q, greatest(art.phys - art.booked, 0),
+    coalesce((select jsonb_agg(distinct jsonb_build_object(
+        'request_id', o.id, 'number', o.number, 'title', o.title, 'status', o.status,
+        'creator', trim(coalesce(p.first_name,'') || ' ' || coalesce(p.last_name,'')), 'creator_email', p.email, 'qty', o.q))
+      from others o left join public.profiles p on p.id = o.created_by where o.a_id = art.a_id), '[]'::jsonb)
+  from art where art.q > art.phys - art.booked
+  union all
+  -- unités précises demandées déjà prises ou indisponibles
+  select w2.a_id, w2.u_id, 1, 0,
+    coalesce((select jsonb_agg(jsonb_build_object(
+        'request_id', o.id, 'number', o.number, 'title', o.title, 'status', o.status,
+        'creator', trim(coalesce(p.first_name,'') || ' ' || coalesce(p.last_name,'')), 'creator_email', p.email, 'qty', 1))
+      from others o left join public.profiles p on p.id = o.created_by where o.u_id = w2.u_id), '[]'::jsonb)
+  from wanted w2 join public.article_units u on u.id = w2.u_id
+  where w2.u_id is not null and w2.q > 0 and (
+    not u.in_stock or u.state = 'hs' or not u.active
+    or exists (select 1 from others o where o.u_id = w2.u_id)
+  );
+end $$;
+
+-- Calcule et décrit les différences entre anciennes et nouvelles lignes
+create or replace function public.lines_diff(p_old jsonb, p_new jsonb)
+returns jsonb language sql immutable as $$
+  with o as (
+    select (x->>'article_id') a, coalesce(x->>'unit_id','') u,
+      sum(coalesce((x->>'qty_delivery')::int,0)) d, sum(coalesce((x->>'qty_pickup')::int,0)) p
+    from jsonb_array_elements(coalesce(p_old,'[]')) x group by 1,2
+  ), n as (
+    select (x->>'article_id') a, coalesce(x->>'unit_id','') u,
+      sum(coalesce((x->>'qty_delivery')::int,0)) d, sum(coalesce((x->>'qty_pickup')::int,0)) p
+    from jsonb_array_elements(coalesce(p_new,'[]')) x group by 1,2
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'article_id', coalesce(n.a, o.a), 'unit_id', nullif(coalesce(n.u, o.u),''),
+      'old_delivery', coalesce(o.d,0), 'new_delivery', coalesce(n.d,0),
+      'old_pickup', coalesce(o.p,0), 'new_pickup', coalesce(n.p,0))), '[]'::jsonb)
+  from o full join n on o.a = n.a and o.u = n.u
+  where coalesce(o.d,0) <> coalesce(n.d,0) or coalesce(o.p,0) <> coalesce(n.p,0)
+$$;
+
+-- Annule une préparation déjà validée (remet le stock)
+create or replace function public.revert_preparation(p_request uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare l record; k text; v int; u text;
+begin
+  for l in select * from public.request_lines where request_id = p_request and prepared is not null loop
+    if l.prepared ? 'units' then
+      for u in select jsonb_array_elements_text(l.prepared->'units') loop
+        update public.article_units set in_stock = true where id = u::uuid;
+        insert into public.stock_movements(article_id, unit_id, request_id, kind, qty, note)
+          values (l.article_id, u::uuid, p_request, 'annulation_preparation', 1, 'Demande modifiée');
+      end loop;
+    else
+      for k, v in select key, value::int from jsonb_each_text(l.prepared) where key in ('bon','moyen','mauvais') loop
+        if v > 0 then
+          execute format('update public.articles set %I = %I + $1 where id = $2',
+            'qty_' || case k when 'bon' then 'good' when 'moyen' then 'medium' else 'bad' end,
+            'qty_' || case k when 'bon' then 'good' when 'moyen' then 'medium' else 'bad' end) using v, l.article_id;
+          insert into public.stock_movements(article_id, request_id, kind, state, qty, note)
+            values (l.article_id, p_request, 'annulation_preparation', k, v, 'Demande modifiée');
+        end if;
+      end loop;
+    end if;
+    update public.request_lines set prepared = null where id = l.id;
+  end loop;
+end $$;
+
+-- Création / modification d'une demande (SuperBock ou Keemia)
+-- p_header : champs de la demande ; p_lines : [{article_id, unit_id, qty_delivery, qty_pickup, comment}]
+-- p_submit : true = envoyer à Keemia (statut en_demande), false = garder en réservation
+create or replace function public.save_request(p_id uuid, p_header jsonb, p_lines jsonb, p_submit boolean)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare
+  r public.requests;
+  v_id uuid := p_id;
+  v_old_lines jsonb;
+  v_diff jsonb;
+  v_conf int;
+  v_role text := public.my_role();
+  v_new_status text;
+  v_was_ack boolean := false;
+  v_old_header jsonb;
+  v_link text;
+begin
+  if v_role is null then raise exception 'Non autorisé'; end if;
+  if jsonb_array_length(coalesce(p_lines,'[]'::jsonb)) = 0 then
+    raise exception 'La demande doit contenir au moins un article';
+  end if;
+
+  if p_id is null then
+    insert into public.requests(title, status, created_by) values (p_header->>'title', 'reservation', auth.uid())
+    returning id into v_id;
+    v_new_status := case when p_submit then 'en_demande' else 'reservation' end;
+  else
+    select * into r from public.requests where id = p_id for update;
+    if not found then raise exception 'Demande introuvable'; end if;
+    if r.status in ('livree','recuperee','terminee','annulee') then
+      raise exception 'Cette demande ne peut plus être modifiée (statut : %)', r.status;
+    end if;
+    select coalesce(jsonb_agg(jsonb_build_object('article_id', article_id, 'unit_id', unit_id,
+      'qty_delivery', qty_delivery, 'qty_pickup', qty_pickup)), '[]'::jsonb)
+      into v_old_lines from public.request_lines where request_id = p_id;
+    v_old_header := jsonb_build_object('delivery_at', r.delivery_at, 'pickup_at', r.pickup_at,
+      'delivery_site_id', r.delivery_site_id, 'pickup_site_id', r.pickup_site_id,
+      'has_delivery', r.has_delivery, 'has_pickup', r.has_pickup,
+      'delivery_installation', r.delivery_installation, 'pickup_uninstallation', r.pickup_uninstallation);
+    v_was_ack := r.status in ('en_preparation','preparee');
+    if r.status = 'preparee' then
+      perform public.revert_preparation(p_id);
+    end if;
+    v_new_status := case
+      when r.status = 'reservation' and not p_submit then 'reservation'
+      else 'en_demande' end;
+  end if;
+
+  -- Vérification de disponibilité (blocage en cas de conflit)
+  select count(*) into v_conf from public.check_availability(
+    p_lines, (p_header->>'delivery_at')::timestamptz, (p_header->>'pickup_at')::timestamptz,
+    coalesce((p_header->>'has_pickup')::boolean, true), v_id)
+  where coalesce((p_header->>'has_delivery')::boolean, true);
+  if v_conf > 0 then
+    raise exception 'CONFLIT_STOCK';
+  end if;
+
+  update public.requests set
+    title = coalesce(p_header->>'title', title),
+    status = v_new_status,
+    period_mode = coalesce(p_header->>'period_mode', 'periode'),
+    has_delivery = coalesce((p_header->>'has_delivery')::boolean, true),
+    has_pickup = coalesce((p_header->>'has_pickup')::boolean, true),
+    delivery_site_id = nullif(p_header->>'delivery_site_id','')::uuid,
+    delivery_at = (p_header->>'delivery_at')::timestamptz,
+    delivery_installation = coalesce((p_header->>'delivery_installation')::boolean, false),
+    delivery_comment = coalesce(p_header->>'delivery_comment',''),
+    pickup_site_id = nullif(p_header->>'pickup_site_id','')::uuid,
+    pickup_at = (p_header->>'pickup_at')::timestamptz,
+    pickup_uninstallation = coalesce((p_header->>'pickup_uninstallation')::boolean, false),
+    pickup_comment = coalesce(p_header->>'pickup_comment',''),
+    comments = coalesce(p_header->>'comments',''),
+    modified_since_ack = case when v_was_ack then true else modified_since_ack end,
+    updated_at = now()
+  where id = v_id;
+
+  delete from public.request_lines where request_id = v_id;
+  insert into public.request_lines(request_id, article_id, unit_id, qty_delivery, qty_pickup, comment, position)
+  select v_id, (l->>'article_id')::uuid, nullif(l->>'unit_id','')::uuid,
+    coalesce((l->>'qty_delivery')::int,0), coalesce((l->>'qty_pickup')::int,0), coalesce(l->>'comment',''), ord::int
+  from jsonb_array_elements(p_lines) with ordinality as t(l, ord);
+
+  v_link := '/demandes/' || v_id;
+  if p_id is null then
+    insert into public.request_events(request_id, kind, message)
+      values (v_id, 'creation', case when p_submit then 'Demande créée et envoyée' else 'Pré-réservation créée' end);
+    if p_submit then
+      perform public.notify_role(array['logistique','admin'], 'Nouvelle demande',
+        (select '#' || number || ' ' || title from public.requests where id = v_id), v_link, auth.uid());
+    end if;
+  else
+    v_diff := public.lines_diff(v_old_lines, p_lines);
+    update public.requests set last_change = jsonb_build_object(
+        'at', now(), 'by', auth.uid(), 'lines', v_diff, 'old_header', v_old_header, 'previous_status', r.status)
+      where id = v_id;
+    insert into public.request_events(request_id, kind, message, data)
+      values (v_id, 'modification',
+        case when v_was_ack then 'Demande modifiée : elle repasse en « en demande »'
+             when r.status = 'reservation' and p_submit then 'Pré-réservation envoyée à Keemia'
+             else 'Demande modifiée' end,
+        jsonb_build_object('lines', v_diff, 'old_header', v_old_header, 'previous_status', r.status));
+    if v_new_status = 'en_demande' then
+      perform public.notify_role(array['logistique','admin'],
+        case when r.status = 'reservation' then 'Nouvelle demande' else 'Demande modifiée' end,
+        (select '#' || number || ' ' || title from public.requests where id = v_id), v_link, auth.uid());
+    end if;
+  end if;
+  return v_id;
+end $$;
+
+-- Changement de statut simple par Keemia / admin (prise en compte, livrée, récupérée)
+-- ou par le client (annulation tant que non livrée)
+create or replace function public.set_request_status(p_id uuid, p_status text, p_message text default '')
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.requests; v_label text; v_link text;
+begin
+  select * into r from public.requests where id = p_id for update;
+  if not found then raise exception 'Demande introuvable'; end if;
+  if p_status = 'annulee' then
+    if r.status in ('livree','recuperee','terminee') then raise exception 'Trop tard pour annuler'; end if;
+    if not (public.is_staff() or r.created_by = auth.uid() or public.my_role() = 'client') then raise exception 'Non autorisé'; end if;
+    if r.status = 'preparee' then perform public.revert_preparation(p_id); end if;
+  elsif not public.is_staff() then
+    raise exception 'Réservé à la logistique';
+  elsif not (
+    (r.status = 'en_demande' and p_status = 'en_preparation') or
+    (r.status = 'preparee' and p_status = 'livree') or
+    (r.status = 'livree' and p_status = 'recuperee' and r.has_pickup) or
+    (r.status = 'livree' and p_status = 'terminee' and not r.has_pickup) or
+    (r.status = 'en_preparation' and p_status = 'recuperee' and not r.has_delivery)
+  ) then
+    raise exception 'Changement de statut impossible (% vers %)', r.status, p_status;
+  end if;
+
+  update public.requests set status = p_status, updated_at = now(),
+    modified_since_ack = case when p_status = 'en_preparation' then false else modified_since_ack end
+  where id = p_id;
+
+  v_label := case p_status
+    when 'en_preparation' then 'Demande prise en compte par Keemia'
+    when 'livree' then 'Matériel livré'
+    when 'recuperee' then 'Matériel récupéré sur site'
+    when 'terminee' then 'Demande terminée'
+    when 'annulee' then 'Demande annulée' else p_status end;
+  insert into public.request_events(request_id, kind, message) values (p_id, p_status, v_label || coalesce(nullif(' : ' || p_message, ' : '), ''));
+  v_link := '/demandes/' || p_id;
+  if r.created_by <> auth.uid() then
+    perform public.notify(r.created_by, v_label, '#' || r.number || ' ' || r.title, v_link);
+  end if;
+  if p_status = 'annulee' then
+    perform public.notify_role(array['logistique','admin'], v_label, '#' || r.number || ' ' || r.title, v_link, auth.uid());
+  end if;
+end $$;
+
+-- Validation de la préparation : déduit le stock
+-- p_alloc : [{line_id, bon, moyen, mauvais}] ou [{line_id, units:[uuid,...]}]
+create or replace function public.validate_preparation(p_id uuid, p_alloc jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.requests; a jsonb; l public.request_lines; art public.articles; k text; v int; u text; n int;
+begin
+  if not public.is_staff() then raise exception 'Réservé à la logistique'; end if;
+  select * into r from public.requests where id = p_id for update;
+  if r.status <> 'en_preparation' then raise exception 'La demande doit être « en préparation »'; end if;
+
+  for a in select * from jsonb_array_elements(p_alloc) loop
+    select * into l from public.request_lines where id = (a->>'line_id')::uuid and request_id = p_id;
+    if not found then raise exception 'Ligne inconnue'; end if;
+    if l.qty_delivery = 0 then continue; end if;
+    select * into art from public.articles where id = l.article_id for update;
+    if art.individualized then
+      n := 0;
+      for u in select jsonb_array_elements_text(coalesce(a->'units','[]'::jsonb)) loop
+        update public.article_units set in_stock = false where id = u::uuid and article_id = art.id and in_stock;
+        if not found then raise exception 'Unité % déjà sortie', u; end if;
+        insert into public.stock_movements(article_id, unit_id, request_id, kind, qty) values (art.id, u::uuid, p_id, 'sortie', -1);
+        n := n + 1;
+      end loop;
+      if n <> l.qty_delivery then raise exception 'Nombre d''unités différent de la quantité demandée pour %', art.reference; end if;
+      update public.request_lines set prepared = jsonb_build_object('units', a->'units') where id = l.id;
+    else
+      n := 0;
+      for k in select unnest(array['bon','moyen','mauvais']) loop
+        v := coalesce((a->>k)::int, 0);
+        if v < 0 then raise exception 'Quantité négative'; end if;
+        if v > 0 then
+          execute format('update public.articles set %1$I = %1$I - $1, last_use = current_date, updated_at = now() where id = $2 and %1$I >= $1',
+            'qty_' || case k when 'bon' then 'good' when 'moyen' then 'medium' else 'bad' end) using v, art.id;
+          if not found then raise exception 'Stock insuffisant pour % (%)', art.reference, k; end if;
+          insert into public.stock_movements(article_id, request_id, kind, state, qty) values (art.id, p_id, 'sortie', k, -v);
+          n := n + v;
+        end if;
+      end loop;
+      if n <> l.qty_delivery then raise exception 'Répartition différente de la quantité demandée pour %', art.reference; end if;
+      update public.request_lines set prepared = jsonb_build_object('bon', coalesce((a->>'bon')::int,0),
+        'moyen', coalesce((a->>'moyen')::int,0), 'mauvais', coalesce((a->>'mauvais')::int,0)) where id = l.id;
+    end if;
+  end loop;
+
+  if exists (select 1 from public.request_lines where request_id = p_id and qty_delivery > 0 and prepared is null) then
+    raise exception 'Toutes les lignes doivent être préparées';
+  end if;
+
+  update public.articles set last_use = current_date
+    where id in (select article_id from public.request_lines where request_id = p_id);
+  update public.requests set status = 'preparee', updated_at = now() where id = p_id;
+  insert into public.request_events(request_id, kind, message) values (p_id, 'preparee', 'Préparation validée, stock déduit');
+  perform public.notify(r.created_by, 'Préparation terminée', '#' || r.number || ' ' || r.title, '/demandes/' || p_id);
+end $$;
+
+-- Validation du retour : réintègre ce qui est revenu, ligne par ligne
+-- p_returns : [{line_id | article_id (ajout), bon, moyen, mauvais, hs, units:[{id, state, returned}] , comment}]
+create or replace function public.validate_return(p_id uuid, p_returns jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.requests; x jsonb; l public.request_lines; art public.articles; k text; v int; ux jsonb; v_line uuid;
+  v_summary jsonb := '[]'::jsonb; v_planned int; v_back int;
+begin
+  if not public.is_staff() then raise exception 'Réservé à la logistique'; end if;
+  select * into r from public.requests where id = p_id for update;
+  if r.status <> 'recuperee' then raise exception 'La demande doit être « récupérée »'; end if;
+
+  for x in select * from jsonb_array_elements(p_returns) loop
+    if x ? 'line_id' and nullif(x->>'line_id','') is not null then
+      select * into l from public.request_lines where id = (x->>'line_id')::uuid and request_id = p_id;
+      v_line := l.id;
+    else
+      insert into public.request_lines(request_id, article_id, qty_delivery, qty_pickup, added_at_return, comment, position)
+        values (p_id, (x->>'article_id')::uuid, 0, 0, true, coalesce(x->>'comment',''), 999)
+        returning * into l;
+      v_line := l.id;
+    end if;
+    select * into art from public.articles where id = l.article_id for update;
+    v_back := 0;
+    if art.individualized then
+      for ux in select * from jsonb_array_elements(coalesce(x->'units','[]'::jsonb)) loop
+        if coalesce((ux->>'returned')::boolean, false) then
+          update public.article_units set in_stock = true, state = coalesce(ux->>'state', state) where id = (ux->>'id')::uuid;
+          insert into public.stock_movements(article_id, unit_id, request_id, kind, state, qty)
+            values (art.id, (ux->>'id')::uuid, p_id, 'retour', ux->>'state', 1);
+          v_back := v_back + 1;
+        end if;
+      end loop;
+    else
+      for k in select unnest(array['bon','moyen','mauvais','hs']) loop
+        v := coalesce((x->>k)::int, 0);
+        if v > 0 then
+          execute format('update public.articles set %1$I = %1$I + $1, updated_at = now() where id = $2',
+            'qty_' || case k when 'bon' then 'good' when 'moyen' then 'medium' when 'mauvais' then 'bad' else 'hs' end) using v, art.id;
+          insert into public.stock_movements(article_id, request_id, kind, state, qty) values (art.id, p_id, 'retour', k, v);
+          v_back := v_back + v;
+        end if;
+      end loop;
+    end if;
+    update public.request_lines set returned = x where id = v_line;
+    v_planned := l.qty_pickup;
+    if v_back <> v_planned or coalesce((x->>'moyen')::int,0) + coalesce((x->>'mauvais')::int,0) + coalesce((x->>'hs')::int,0) > 0
+       or l.added_at_return then
+      v_summary := v_summary || jsonb_build_object('reference', art.reference, 'name', art.name_fr,
+        'planned', v_planned, 'returned', v_back, 'detail', x, 'added', l.added_at_return);
+    end if;
+  end loop;
+
+  update public.requests set status = 'terminee', updated_at = now() where id = p_id;
+  insert into public.request_events(request_id, kind, message, data)
+    values (p_id, 'retour', case when jsonb_array_length(v_summary) = 0 then 'Retour validé, conforme'
+      else 'Retour validé avec ' || jsonb_array_length(v_summary) || ' écart(s)' end, jsonb_build_object('ecarts', v_summary));
+  perform public.notify(r.created_by,
+    case when jsonb_array_length(v_summary) = 0 then 'Retour conforme' else 'Retour avec écarts' end,
+    '#' || r.number || ' ' || r.title, '/demandes/' || p_id);
+end $$;
+
+-- Ajustement manuel de stock par Keemia (trace dans l'historique)
+create or replace function public.log_adjustment(p_article uuid, p_before jsonb, p_after jsonb, p_note text)
+returns void language plpgsql security definer set search_path = public as $$
+declare k text;
+begin
+  if not public.is_staff() then raise exception 'Non autorisé'; end if;
+  for k in select unnest(array['bon','moyen','mauvais','hs']) loop
+    if coalesce((p_after->>k)::int,0) <> coalesce((p_before->>k)::int,0) then
+      insert into public.stock_movements(article_id, kind, state, qty, note)
+        values (p_article, 'ajustement', k, coalesce((p_after->>k)::int,0) - coalesce((p_before->>k)::int,0), coalesce(p_note,''));
+    end if;
+  end loop;
+end $$;
+
+-- Individualise un article : crée une unité (REF-001, -002...) par pièce en stock
+create or replace function public.individualize_article(p_article uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare a public.articles; n int := 0; k text; c int; i int;
+begin
+  if not public.is_staff() then raise exception 'Non autorisé'; end if;
+  select * into a from public.articles where id = p_article for update;
+  if a.individualized then return; end if;
+  if a.qty_good + a.qty_medium + a.qty_bad + a.qty_hs > 999 then raise exception 'Trop de pièces pour individualiser (999 max)'; end if;
+  select coalesce(max(num),0) into n from public.article_units where article_id = p_article;
+  foreach k in array array['bon','moyen','mauvais','hs'] loop
+    c := case k when 'bon' then a.qty_good when 'moyen' then a.qty_medium when 'mauvais' then a.qty_bad else a.qty_hs end;
+    for i in 1..c loop
+      n := n + 1;
+      insert into public.article_units(article_id, num, state) values (p_article, n, k);
+    end loop;
+  end loop;
+  update public.articles set individualized = true, updated_at = now() where id = p_article;
+  insert into public.stock_movements(article_id, kind, qty, note) values (p_article, 'ajustement', 0, 'Article individualisé (' || n || ' unités)');
+end $$;
+
+grant execute on all functions in schema public to authenticated;
+
+-- ---------------------------------------------------------------------
+-- Stockage des photos (bucket public en lecture, écriture Keemia/admin)
+-- ---------------------------------------------------------------------
+insert into storage.buckets (id, name, public) values ('photos', 'photos', true) on conflict (id) do nothing;
+drop policy if exists "photos_read" on storage.objects;
+create policy "photos_read" on storage.objects for select using (bucket_id = 'photos');
+drop policy if exists "photos_write" on storage.objects;
+create policy "photos_write" on storage.objects for insert to authenticated with check (bucket_id = 'photos' and public.is_staff());
+drop policy if exists "photos_delete" on storage.objects;
+create policy "photos_delete" on storage.objects for delete to authenticated using (bucket_id = 'photos' and public.is_staff());
+
+-- Temps réel pour les notifications
+do $$ begin
+  alter publication supabase_realtime add table public.notifications;
+exception when others then null; end $$;
+
+-- Import initial du stock depuis le Google Sheet "SuperBock - Stock KEEMIA"
+insert into public.articles (reference,name_fr,name_en,name_pt,category,subcategory,conditioning,comment,qty_good,qty_medium,qty_bad,last_use) values
+('BARVM_BARMATS_CORUJA','Tapis de bar Coruja','Bar mats Corruja','Tapete de bar Coruja','BAR VISIBILITY','BARMATS','M= A laver','',41,0,0,'2026-12-08'),
+('BARVM_BARMATS_SB-BLACK','Tapis de bar noir SB','Bar mats SB - Black','Tapete de bar SB preto','BAR VISIBILITY','BARMATS','','',2,0,0,'2026-12-04'),
+('BARVM_BARMATS_SB-BLACKV2','Tapis de bar noir SB V2','Bar mats SB - Black V2','Tapete de bar SB preto V2','BAR VISIBILITY','BARMATS','M= A laver','',0,0,0,'2026-08-27'),
+('BARVM_BARMATS_SB-BLACKV3','Tapis de bar noir SB V3','Bar mats SB - Black V3','Tapete de bar SB preto V3','BAR VISIBILITY','BARMATS','M= A laver','',0,0,0,'2026-08-27'),
+('BARVM_BARMATS_SB-RED','Tapis de bar rouge SB','Bar mats SB - Red','Tapete de bar SB vermelho','BAR VISIBILITY','BARMATS','M= A laver','',0,0,0,'2026-12-08'),
+('BARVM_BOTTLECRATE_SB','Casier à bouteilles SB','Plastic bottle crate','Grade de garrafas SB','BAR VISIBILITY','BOTTLECRATE','40cm longueur/29 cm largeur, 24cm Hauteur','',0,0,0,'2026-08-27'),
+('BARVM_BOTTLECRATE_WALL','Mur graffiti avec les casiers à bouteille SB','Graffiti wall will plastic bottle crate','Parede grafite com grades de garrafas SB','BAR VISIBILITY','BOTTLECRATE','Une caisses manquantes','',0,1,0,'2026-08-27'),
+('BARVM_BUCKET_SB-METALV1','Seau métallique V1','Metal bucket version 1 (old)','Balde metálico V1','BAR VISIBILITY','BUCKET','','',0,19,0,'2026-11-16'),
+('BARVM_BUCKET_SB-METALV2','Seau métallique V2','Métal bucket version 2 (new)','Balde metálico V2','BAR VISIBILITY','BUCKET','','',1,0,0,'2026-11-16'),
+('BARVM_BUCKET_SB-RED','Seau métallique rouge SB','Métal bucket - red','Balde metálico vermelho SB','BAR VISIBILITY','BUCKET','','',33,5,0,'2026-12-08'),
+('BARVM_DECAP_MAGSB','Décapsuleur magnétique SB','Magnetic botlle opener','Abre-garrafas magnético SB','BAR VISIBILITY','DECAP','','',0,0,0,'2026-08-27'),
+('BARVM_DECAP_METALSB-M','Décapsuleur V2 Metal taille normale','Bottle opener Metal size normal','Abre-garrafas V2 metal tamanho normal','BAR VISIBILITY','DECAP','','',0,0,0,'2026-08-27'),
+('BARVM_DECAP_METALSB-S','Décapsuleur V2 Metal petit','Bottle opener Metal size small','Abre-garrafas V2 metal pequeno','BAR VISIBILITY','DECAP','','',20,7,0,'2026-09-18'),
+('BARVM_DECAP_REDSBV','Décapsuleur V1 Red','Bottle opener Red','Abre-garrafas V1 vermelho','BAR VISIBILITY','DECAP','','',1,0,0,'2026-08-27'),
+('BARVM_DECO_BALLONCLOSURECLIP','Clips de fermeture ballon','Balloon closureclip','Clipes de fecho para balões','BAR VISIBILITY','DECO','','',0,0,0,'2026-08-27'),
+('BARVM_DECO_BALLONSB','Ballons Super Bock','Balloons SuperBock','Balões Super Bock','BAR VISIBILITY','DECO','','',185,0,0,'2026-08-27'),
+('BARVM_DECO_BALLONSBXL','Ballons Super Bock XL','Balloons SuperBock XL','Balões Super Bock XL','BAR VISIBILITY','DECO','','',9,0,0,'2026-08-27'),
+('BARVM_DECO_BALLONWEIGHT170G','Poids de lestage ballon 170g','Balloon weight 170g','Peso para balões 170 g','BAR VISIBILITY','DECO','','',0,0,0,'2026-08-27'),
+('BARVM_DECO_FLOWERWALL','Décoration fleurale artificielle','Artificial flower decoration','Decoração floral artificial','BAR VISIBILITY','DECO','','',0,0,0,'2026-08-27'),
+('BARVM_DECO_LANTERNS','Lanternes Chinoises SB','Chinese Lanterns SB','Lanternas chinesas SB','BAR VISIBILITY','DECO','','Same pic',140,0,0,'2026-08-27'),
+('BARVM_DECO_LIGHTBGARLANDS','Guirlandes d''ampoules LED','Light bulb garlands','Grinaldas de lâmpadas LED','BAR VISIBILITY','DECO','','',0,0,0,'2026-06-05'),
+('BARVM_DECO_SBGARLANDS','Guirlandes fanion SB','Pennant garland SB','Grinalda de bandeirolas SB','BAR VISIBILITY','DECO','','',7,0,0,'2026-08-27'),
+('BARVM_ECUP_COR50V1','Ecocups Corruja V1 50cl','Ecocups Corruja V1 (50cl)','Copos reutilizáveis Coruja V1 50 cl','BAR VISIBILITY','ECO CUP','','',6600,0,0,'2026-08-27'),
+('BARVM_ECUP_SPB25-V2','Ecocups SB V2 25cl','Ecocups SB Version 2 (25cl) GUITAR','Copos reutilizáveis SB V2 25 cl','BAR VISIBILITY','ECO CUP','','',0,0,0,'2026-09-25'),
+('BARVM_ECUP_SPB25-V3','Ecocups SB V3 25cl','Ecocups SB Version 3 (25cl) FTAB','Copos reutilizáveis SB V3 25 cl','BAR VISIBILITY','ECO CUP','','',5000,0,0,'2026-12-08'),
+('BARVM_ECUP_SPB50-V1','Ecocups SB V1 50cl','Ecocups SB Version 1 (50cl)','Copos reutilizáveis SB V1 50 cl','BAR VISIBILITY','ECO CUP','','',0,0,0,'2025-01-01'),
+('BARVM_ECUP_SPB50-V2','Ecocups SB V2 50cl','Ecocups SB Version 2 (50cl) GUITAR','Copos reutilizáveis SB V2 50 cl','BAR VISIBILITY','ECO CUP','','',0,0,0,'2025-01-01'),
+('BARVM_ECUP_SPB50-V3','Ecocups SB V3 50cl','Ecocups SB Version 3 (50cl) FTAB','Copos reutilizáveis SB V3 50 cl','BAR VISIBILITY','ECO CUP','','',35600,0,0,'2026-12-08'),
+('BARVM_MAC_CORUJA','Macaron Corruja','Macaron Corruja','Medalhão Coruja','BAR VISIBILITY','MACARON','Retirer les erreurs d''impression (jaunie)','',18,0,0,'2026-12-08'),
+('BARVM_MAC_SPBW','Macaron Super Bock Blanche','Macaron SuperBock Blanche','Medalhão Super Bock Blanche','BAR VISIBILITY','MACARON','','',53,0,0,'2026-12-08'),
+('BARVM_MAC_XLSPBW','Macaron XL Super Bock Blanche','Macaron XL SuperBock Blanche','Medalhão XL Super Bock Blanche','BAR VISIBILITY','MACARON','','',0,0,0,'2026-08-27'),
+('BARVM_MAC_XLSPBW-V2','Macaron XL Super Bock Blanche V2','Macaron XL SuperBock BlancheV2','Medalhão XL Super Bock Blanche V2','BAR VISIBILITY','MACARON','','',0,0,0,'2026-08-27'),
+('BARVM_MAC_CAVAL','Cavalier sans macaron','Cavalier neutral','Suporte sem medalhão','BAR VISIBILITY','MACARON','M= pas de vis de serrage','',10,2,0,'2026-07-30'),
+('BARVM_MAC_SB','Macaron Super Bock','Macaron Super Bock','Medalhão Super Bock','BAR VISIBILITY','MACARON','','',19,0,0,'2026-12-08'),
+('BARVM_PICHER_1.5L','Pichet 1.5L SB','Picher 1,5L SB','Jarro 1,5 L SB','BAR VISIBILITY','PICHER','M= à laver, B=éclat/cassé','',0,6,0,'2026-10-08'),
+('BARVM_SIDEWALK_SBMENU-AMPLI','Menu SB faux ampli','Menu SB Fake Ampli','Menu SB falso amplificador','BAR VISIBILITY','SIDEWALK','','No pic',10,4,0,'2026-11-16'),
+('BARVM_SIDEWALK_SBMENU-V1','Menu SB stop trottoir','Menu SB sidewalk stop sign','Menu SB cavalete de passeio','BAR VISIBILITY','SIDEWALK','B= 4 ardoises qui se décroche','Throw away the bad ones. The rest, FL is going to recover',1,4,4,'2026-09-23'),
+('BARVM_TAPH_CORUJA','Poignée de tirage Coruja','Tap Handle Coruja','Manípulo de torneira Coruja','BAR VISIBILITY','TAP HANDLE','','',7,0,0,'2026-12-02'),
+('BARVM_TAPH_SB-GREY','Poignée de tirage SB Grise','Tap Handle SB Grey','Manípulo de torneira SB cinzento','BAR VISIBILITY','TAP HANDLE','','',3,10,0,'2026-12-02'),
+('BARVM_TAPH_SB-RED','Poignée de tirage SB Rouge','Tap Handle SB Red','Manípulo de torneira SB vermelho','BAR VISIBILITY','TAP HANDLE','','',0,0,0,'2026-09-23'),
+('BARVM_TAPH_SBW','Poignée de tirage Blanche','Tap Handle Blanche','Manípulo de torneira Blanche','BAR VISIBILITY','TAP HANDLE','M=1 avec trace de marqueur','',4,2,0,'2026-12-02'),
+('DRINKS_BEER00_BOTTLE00SB33','Bouteilles 33cl SB 0,0% PILSENER','Bottles 33cl / Super Bock 0.0%','Garrafas 33 cl SB 0,0% Pilsener','DRINKS','BEER00','','pack de 24',550,0,0,'2026-12-08'),
+('DRINKS_SOFT_BOTTELPEDRAS25','Bouteilles Pedras Salgadas','Bottles Pedras Salgadas','Garrafas Pedras Salgadas','DRINKS','SOFT','','',400,0,0,'2026-08-27'),
+('DRINKS_SOFT_VITALIS33','Bouteilles 33cl Vitalis','Bottles Vitalis 33cl','Garrafas 33 cl Vitalis','DRINKS','SOFT','','',720,0,0,'2026-08-27'),
+('DRINKS_BEER_BOTTLECORUJA33','Bouteilles 33cl Corruja','Bottles 33cl / Corruja','Garrafas 33 cl Coruja','DRINKS','BEER','08/26','pack de 24',76,0,0,'2026-11-09'),
+('DRINKS_BEER_BOTTLESB25','Bouteilles 25cl Super Bock','Bottles 25cl / Super Bock','Garrafas 25 cl Super Bock','DRINKS','BEER','','pack de 24',0,0,0,'2026-11-24'),
+('DRINKS_BEER_BOTTLESB33','Bouteilles 33cl Super Bock','Bottles 33cl / Super Bock','Garrafas 33 cl Super Bock','DRINKS','BEER','','',476,0,0,'2026-12-08'),
+('DRINKS_BEER_CANCORUJA33','Canettes 33cl Corruja','Cans 33cl / Corruja','Latas 33 cl Coruja','DRINKS','BEER','','',0,0,0,'2025-01-01'),
+('DRINKS_BEER_CANSB50','Canettes 50cl Super Bock','Cans 50cl / Super Bock','Latas 50 cl Super Bock','DRINKS','BEER','','',2350,0,0,'2026-11-24'),
+('DRINKS_BEER_CO2','Bouteille Gaz Co2 10kg FC','Gas bottle CO2 10KG','Garrafa de gás CO2 10 kg','DRINKS','BEER','','',0,5,0,'2026-06-15'),
+('DRINKS_BEER_KEG30LCORUJA','Fut de Biére Corruja','Beer keg / Corruja','Barril de cerveja Coruja','DRINKS','BEER','','',0,0,0,'2025-01-01'),
+('DRINKS_BEER_KEG30LSB','Fut de Biére Super Bock','Beer keg / Super Bock','Barril de cerveja Super Bock','DRINKS','BEER','','',25,4,4,'2026-08-27'),
+('FUR_BARREL_CORUJA','Fûts Coruja','Barrels Coruja','Barris Coruja','FURNITURES','BARREL','','',0,2,4,'2026-08-27'),
+('FUR_BARREL_HIGHTABLE-SPB','Fûts SB avec plateau','Barrels high table SB','Barris SB com tampo (mesa alta)','FURNITURES','BARREL','','Table haute 90cm, plateau 70cm de diamètre',16,5,10,'2026-12-08'),
+('FUR_BARREL_KEGSTOOL30L-SPB','Faux fûts SB 30L','Keg stool SB 30L','Bancos barril SB 30 L','FURNITURES','BARREL','','',10,9,0,'2026-09-29'),
+('FUR_BARREL_SPB','Fûts SB','Barrels SB','Barris SB','FURNITURES','BARREL','','',0,2,0,'2026-08-27'),
+('FUR_BENCH_DARKW150','Banc 150cm bois foncé','Wood benches 150cm dark wood','Banco de madeira escura 150 cm','FURNITURES','BENCH','','',50,21,1,'2026-08-27'),
+('FUR_BENCH_DARKW160','Banc 160cm bois foncé','Wood benches 160cm dark wood','Banco de madeira escura 160 cm','FURNITURES','BENCH','','',54,0,5,'2026-10-13'),
+('FUR_BENCH_LIGHTW220','Banc 220cm bois clair','Wood benches 220cm light wood','Banco de madeira clara 220 cm','FURNITURES','BENCH','','',31,40,0,'2026-10-13'),
+('FUR_CHAIR_BARREL-SPB','Chaise fûts SB 50L','Barrels chair SB 50L','Cadeira barril SB 50 L','FURNITURES','CHAIR','','',10,5,0,'2026-08-27'),
+('FUR_CHAIR_ILLUM','Chaise lumineuse + coussin rouge','Luminous chairs + cushions','Cadeira luminosa com almofada vermelha','FURNITURES','CHAIR','NC','Marche et durée non testées',18,0,0,'2025-01-01'),
+('FUR_CHAIR_SKATE','Chaise haute planche skateboard','Skateboard high chair','Cadeira alta prancha de skate','FURNITURES','CHAIR','','',22,4,5,'2026-08-27'),
+('FUR_COUNTER_FOLDABLE150','Comptoir pliable 3 parties (Housse + base + planche)','Foldable counter','Balcão dobrável em 3 partes (capa + base + tampo)','FURNITURES','COUNTER','','153 x 59 x 103 cm',10,4,0,'2026-10-13'),
+('FUR_COUNTER_HEXABAR','Bar hexagonal','Bar hexagonal','Bar hexagonal','FURNITURES','COUNTER','M=NC not tested','',0,3,0,'2026-06-01'),
+('FUR_COUNTER_METAL300','Comptoir métallique (tous)','Metallic counter (all)','Balcão metálico (todos)','FURNITURES','COUNTER','photos & états individualisés','',2,3,1,'2026-11-13'),
+('FUR_COUNTER_SKATERAMP','Table DJ skate','DJBOOTH skate ramp','Mesa de DJ rampa de skate','FURNITURES','COUNTER','','',0,1,0,'2026-08-27'),
+('FUR_DECKCHAIR_RRV1','Transats SB V1 RED','Deckchairs SB RED','Espreguiçadeiras SB V1 vermelhas','FURNITURES','DECKCHAIR','','',24,0,5,'2026-09-10'),
+('FUR_DECKCHAIR_RRV2','Transats SB V2 FTAB','Deckchairs SB FTAB (Stickers)','Espreguiçadeiras SB V2 FTAB','FURNITURES','DECKCHAIR','','1 HS',3,0,0,'2026-12-08'),
+('FUR_DECKCHAIR_RW','Transats SB V3 RED&WHT','Deckchairs SB WHITE&RED','Espreguiçadeiras SB V3 vermelhas e brancas','FURNITURES','DECKCHAIR','','we need pic',28,0,0,'2026-09-15'),
+('FUR_DECO_SYNTHGRASS','Gazon synthétique','Synthetic grass','Relva sintética','FURNITURES','DECO','','',0,1,0,'2025-01-01'),
+('FUR_FRIDGE_CAN63L','Frigo à canettes rond 63L','Can fridge 63L','Frigorífico redondo para latas 63 L','FURNITURES','FRIDGE','','',3,1,0,'2026-10-30'),
+('FUR_FRIDGE_FC70L','Frigo FlightCase small','BIG fridge flightcase','Frigorífico flightcase pequeno','FURNITURES','FRIDGE','','',4,1,0,'2026-07-20'),
+('FUR_FRIDGE_SALGADAS75L','Frigo Salgadas','Fridge Salgadas','Frigorífico Salgadas','FURNITURES','FRIDGE','','we need pic',0,1,0,'2026-04-23'),
+('FUR_FRIDGE_SB245L','Frigo SB 245L','Fridge SB 245L','Frigorífico SB 245 L','FURNITURES','FRIDGE','','165 x 65 x 50 cm 245L net',5,1,0,'2026-12-09'),
+('FUR_FRIDGE_SB286L','Frigo SB 286L','Fridge SB 286L','Frigorífico SB 286 L','FURNITURES','FRIDGE','','194cm de hauteur, attention au transport sur palette il faut un 20m3 réhaussé',0,0,0,'2026-02-03'),
+('FUR_FRIDGE_SCXS30L','Frigo SB noir mini vitrine','Mini fridge showcase','Mini frigorífico vitrine SB preto','FURNITURES','FRIDGE','','40x40x60cm, aération sur le dessus',0,1,0,'2026-09-23'),
+('FUR_FRIDGE_SCXS50L','Frigo FlightCase moyen','Medium fridge flightcase','Frigorífico flightcase médio','FURNITURES','FRIDGE','New ref','',5,1,0,'2026-10-13'),
+('FUR_FRIDGE_SLIM125L','Frigo SB fin 125L','Fridge SB slim 125L','Frigorífico SB estreito 125 L','FURNITURES','FRIDGE','Non vérifés, esthétiquement rayés','180 x 50cm, 125L net',0,0,0,'2026-02-16'),
+('FUR_MACHINE_BEERTAP-V1','Machine à bière mobile roulettes extérieures V1','Mobile beer machine V1 Handles (exterior casters)','Máquina de cerveja móvel V1 manípulos (rodas exteriores)','FURNITURES','MACHINE','M = à laver B=3 anciennes têtes sans LED, 2 LED HS, 1 avec roue HS','',3,4,8,'2026-10-13'),
+('FUR_MACHINE_BEERTAP-V2','Machine à bière mobile petites roues intégrées V2','Mobile beer machine V2 Handles (inside wheels)','Máquina de cerveja móvel V2 manípulos (rodas integradas)','FURNITURES','MACHINE','M = à laver B=2 avec ancienne tête sans LED, 3 LED HS','',3,16,6,'2026-09-28'),
+('FUR_MACHINE_BEERLEV-V1','Machine à bière mobile leviers roulettes extérieures V1','Mobile beer machine V1 Levers (exterior casters)','Máquina de cerveja móvel V1 alavancas (rodas exteriores)','FURNITURES','MACHINE','','',12,0,0,'2026-08-27'),
+('FUR_MACHINE_BEERLEV-V2','Machine à bière mobile leviers petites roues intégrées V2','Mobile beer machine V2 Levers (inside wheels)','Máquina de cerveja móvel V2 alavancas (rodas integradas)','FURNITURES','MACHINE','','',6,0,0,'2026-10-09'),
+('FUR_MACHINE_SPAREBEERTAP','Machine à bière, pièce de rechange pour bar mobile','Beer machine spare for mobile BAR','Máquina de cerveja, peça sobresselente para bar móvel','FURNITURES','MACHINE','','',1,0,0,'2026-08-27'),
+('FUR_MACHINE_WTO-1','Bar mobile Super Bock V1','Mobile bar Super Bock V1','Bar móvel Super Bock V1','FURNITURES','MACHINE','','Picture is missing',0,0,0,'2026-08-27'),
+('FUR_MACHINE_WTO-2','Bar mobile Super Bock V2 FTAB','Mobile bar Super Bock V2 FTAB','Bar móvel Super Bock V2 FTAB','FURNITURES','MACHINE','','Picture is missing',2,2,2,'2026-10-13'),
+('FUR_PARASOL_BASE200','Base pour parasol 2m','Parasol Base 2m','Base para guarda-sol 2 m','FURNITURES','PARASOL','','',12,0,0,'2026-12-08'),
+('FUR_PARASOL_BASE300','Base pour parasol 3m','Parasol Base 3m','Base para guarda-sol 3 m','FURNITURES','PARASOL','','',31,0,0,'2026-08-27'),
+('FUR_PARASOL_RR200','Parasol SB rouge2m','Parasol SB red 2m','Guarda-sol SB vermelho 2 m','FURNITURES','PARASOL','','',5,0,0,'2026-12-08'),
+('FUR_PARASOL_RR300','Parasol rouge 3m','Parasols SB red 3m','Guarda-sol SB vermelho 3 m','FURNITURES','PARASOL','','',9,9,0,'2026-08-27'),
+('FUR_PARASOL_WR300','Parasol SB rouge&blanc(ext) 3m','Parasol SB red&white(out) 3m','Guarda-sol SB vermelho e branco (ext.) 3 m','FURNITURES','PARASOL','','',4,10,0,'2026-08-27'),
+('FUR_PARASOL_WW300','Parasol SB blanc 3m','Parasol SB white 3m','Guarda-sol SB branco 3 m','FURNITURES','PARASOL','','',1,0,0,'2026-08-27'),
+('FUR_POUF_SB-FTAB','Pouf V2','Pouf FTAB (stickers)','Pufe V2 FTAB','FURNITURES','POUF','','divide in 2 lines, there are 2 differente versions',10,5,4,'2026-09-29'),
+('FUR_POUF_SB-RED','Pouf V1','Pouf RED','Pufe V1 vermelho','FURNITURES','POUF','','',2,2,2,'2026-09-15'),
+('FUR_SETPALLETS_BENCHNOB','Mobilier Palettes SB Set - Banc sans dossier','Pallets furniture SB - BENCH NO BACK','Mobiliário de paletes SB - banco sem encosto','FURNITURES','SETPALLETS','','',0,6,0,null),
+('FUR_SETPALLETS_SQUAREBENCH','Mobilier Palettes SB Set- Banc table basse','Pallets furniture SB - SQUARE BENCH ONLY','Mobiliário de paletes SB - banco mesa baixa','FURNITURES','SETPALLETS','','',0,4,0,null),
+('FUR_SETPALLETS_COMPLETE-4P','Mobilier Palettes SB Set compet 4P','Pallets furniture SB - SET COMPLETE 4P','Mobiliário de paletes SB - conjunto completo 4P','FURNITURES','SETPALLETS','','Set = [2 assises + 2 dossiers + 2 cornières] + 1 table basse + 1 grande assise',0,4,0,'2026-04-29'),
+('FUR_SETPALLETS_CTABLE','Mobilier Palettes SB Set- Table basse','Pallets furniture SB - COFFEE TABLE ONLY','Mobiliário de paletes SB - mesa baixa','FURNITURES','SETPALLETS','','',0,3,0,null),
+('FUR_TABLE_DARKW160','Table160cm bois foncé','Table dark wood 160cm','Mesa de madeira escura 160 cm','FURNITURES','TABLE','','',5,10,13,'2026-10-13'),
+('FUR_TABLE_ILLUM','Table lumineuse','Table light','Mesa luminosa','FURNITURES','TABLE','NC - au moins 1 plexi manquant','Marche et durée non testées',5,0,1,'2025-01-01'),
+('FUR_TABLE_LIGHTW220','Table 220cm bois clair','Table light wood 220cm','Mesa de madeira clara 220 cm','FURNITURES','TABLE','','',36,0,1,'2026-10-13'),
+('FUR_TABLE_SKATE','Table haute ronde style skateboard','Round high table in skateboard style','Mesa alta redonda estilo skate','FURNITURES','TABLE','','',6,2,0,'2026-07-20'),
+('FUR_TENT_BARNM3X3','Tente barnum 3x3m','Barnum tent 3x3m','Tenda 3x3 m','FURNITURES','TENT','','we need pic',3,0,0,'2026-10-13'),
+('FUR_TENT_BARNM3X3ECO','Tente Barnum 3x3m Ecotent avec LED','Tente Barnum 3x3m Ecotent avec LED','Tenda 3x3 m Ecotent com LED','FURNITURES','TENT','Livré neuf, non vérifié','',2,0,0,'2026-09-23'),
+('FUR_TENT_BARNM3X6ECO','Tente Barnum 3x6m Ecotent avec LED','Tente Barnum 3x6m Ecotent avec LED','Tenda 3x6 m Ecotent com LED','FURNITURES','TENT','Livré neuf, non vérifié','',1,3,1,'2026-11-16'),
+('FUR_TENT_BEDOUIN10X15','Tente bedouin 10x15m','Bedouin tent 10x15m','Tenda beduína 10x15 m','FURNITURES','TENT','','',1,0,0,'2025-07-01'),
+('FUR_TENT_LEST28KG','Leste 28KG pour tente barnum','Leste 28KG pour tente barnum','Peso de lastro 28 kg para tenda','FURNITURES','COUNTER','Livré neuf, non vérifié','',40,0,0,'2026-11-16'),
+('BARVM_ECUP_DOUGLAS','Ecocups SB DOUGLAS ECOCUPS 50cl','Ecocups SB Douglass ecocups (50cl)','Copos reutilizáveis SB Douglas 50 cl','GOODIES','ECO CUP','','',1900,0,0,null),
+('GDIES_BEERCOASTERVINYL','Sous-bocks plastique vinyle','Plastic beer coasters vinyl','Bases de copo em vinil','GOODIES','COASTER','','',8807,0,0,'2026-12-02'),
+('GDIES_BUBBLEBLOWER','Tubes à savon','Bubble Blower','Tubos de bolas de sabão','GOODIES','BUBBLEBLOWER','','',0,0,0,'2026-05-15'),
+('GDIES_ECUP_LEDSB','Verre plastique led SB','Led plastic Cup SB','Copo de plástico LED SB','GOODIES','ECO CUP','Carton de 100','',180,0,0,'2026-05-15'),
+('GDIES_ECUP_THERMAL','Verre Thermique SB','Thermal cup SB','Copo térmico SB','GOODIES','ECO CUP','Carton de 250','',0,0,0,'2026-05-06'),
+('GDIES_FANS','Éventails','Fans (eventails)','Leques','GOODIES','FANS','','',1500,0,0,'2026-05-06'),
+('GDIES_LANYNECKLACE','Tour de cou porte clé','Lanyards necklace','Fitas de pescoço porta-chaves','GOODIES','LANYNECKLACE','','',870,0,0,'2026-04-29'),
+('GDIES_NECKCUPHOLDER','Tour de cou porte gobelet','Neck cup holder','Fita de pescoço porta-copos','GOODIES','NECKCUPHOLDER','','',660,0,0,'2026-12-02'),
+('GDIES_BEERCOASTERVINYL-B','Sous-bocks plastique vinyle (2e ligne)','Plastic beer coasters vinyl','Bases de copo em vinil (2.ª linha)','GOODIES','COASTER','','',8695,0,0,'2026-09-21'),
+('GDIES_PAPERBEERCOASTER','Sous-bocks en papier','Paper beer coasters','Bases de copo em papel','GOODIES','COASTER','','',421,0,0,'2026-09-23'),
+('GDIES_REDGLASSES','Lunettes rouges','Red glasses','Óculos vermelhos','GOODIES','GLASSES','','',600,0,0,'2026-05-06'),
+('GDIES_SBHBEERGLSS','Chapeau Bière SB','SB hat beer glass','Chapéu cerveja SB','GOODIES','HAT','Carton de 50','',0,0,0,'2026-05-06'),
+('GDIES_SBHBEERGLSSGAME','Sous-bocks en papier jeu (sous bock coaster game)','Paper beer coasters - game','Bases de copo em papel jogo','GOODIES','COASTER','3000 gagant / 2000 perdant / pack de 250 /150w-100 L','',3804,0,0,'2025-12-12'),
+('GDIES_TOTEBAG','Totebag','Tote bag','Saco de pano','GOODIES','TOTEBAG','','',725,0,0,'2026-04-29'),
+('OTHER_GAME_CAPSVOTELED','Boite à vote capsules LED','Box caps vote LED','Caixa de votação com cápsulas LED','OTHER','GAME','','',1,0,0,'2026-02-11'),
+('OTHER_GAME_BLACKWOODC','Ronds bois rouge 17cm','Round of black wood 17cm','Discos de madeira preta 17 cm','OTHER','GAME','','',41,0,0,'2025-01-01'),
+('OTHER_GAME_CAPS','Capsules SB','Caps SB','Cápsulas SB','OTHER','GAME','','',9000,0,0,'2026-06-25'),
+('OTHER_GAME_FOOTBALLTABLE','Baby-foot','Football table','Matraquilhos','OTHER','GAME','','',1,0,0,'2025-01-01'),
+('OTHER_GAME_GUITARBOCK','Jeu Guitar Bock','jeu Guitar Bock','Jogo Guitar Bock','OTHER','GAME','','',1,0,0,'2025-12-12'),
+('OTHER_GAME_REDWOODC','Ronds bois noir 17cm','Round of red wood 17cm','Discos de madeira vermelha 17 cm','OTHER','GAME','','',42,0,0,'2025-01-01'),
+('OTHER_GAME_TOKEN','Jeton SB','Token','Fichas SB','OTHER','GAME','','',1538,0,0,'2025-12-12'),
+('OTHER_GAME_WHEELFORTNV2','Roue de la fortune S2','Wheel of fortune V2','Roda da sorte V2','OTHER','GAME','','',0,0,0,'2025-12-12'),
+('OTHER_GAME_WOODENGAMES','Jeux en bois','Wood games','Jogos de madeira','OTHER','GAME','1 incomplet 28/30','',1,0,1,'2025-01-01'),
+('OTHER_TECH_GTRUSSF34-200CM','G.Truss F34 200 - Barre structure son & lumière','G.Truss F34 200 - sound and light structure','G.Truss F34 200 - barra de estrutura de som e luz','OTHER','TECH','','',120,0,0,'2026-06-01'),
+('OTHER_TECH_GTRUSSF34-BASE','G.Truss - Pied pour barre structure son & lumière','G.Truss - base sound and light structure','G.Truss - base para estrutura de som e luz','OTHER','TECH','','',32,0,0,'2026-06-01'),
+('OTHER_TECH_GTRUSSF34C30-ANGLE','G.Truss F34 C30 - Angle structure son & lumière','G.Truss F34 C30 - Angle sound and light structure','G.Truss F34 C30 - ângulo de estrutura de som e luz','OTHER','TECH','','',28,0,0,'2026-06-01'),
+('OUTFIT_CAP_COLLECTION','Casquette "Collection"','Cap "Collection"','Boné "Collection"','OUTFIT','CAP','','',0,0,0,'2026-05-15'),
+('OUTFIT_HAT_BOB-BLK','Bob Super Bock Noir Hiver','Bobs hats Super Bock BLACK','Chapéu bucket Super Bock preto (inverno)','OUTFIT','HAT','','',0,0,0,'2025-01-01'),
+('OUTFIT_HAT_BOB-RED','Bob Super Bock Rouge','Bobs hats Super Bock RED','Chapéu bucket Super Bock vermelho','OUTFIT','HAT','Cartons de 300','',5225,0,0,'2026-12-04'),
+('OUTFIT_HAT_PANAMA','Chapeau de paille / Panama','Straw hat / Panama','Chapéu de palha / Panamá','OUTFIT','HAT','J899KJ','Carton de 20',440,0,0,null),
+('OUTFIT_HOODIE_COLLECTION-L','Sweatshirt "Collection" L','Hoodie "Collection" L','Sweatshirt "Collection" L','OUTFIT','HOODIE','','',50,0,0,'2026-09-24'),
+('OUTFIT_HOODIE_COLLECTION-M','Sweatshirt "Collection" M','Hoodie "Collection" M','Sweatshirt "Collection" M','OUTFIT','HOODIE','','',66,0,0,'2026-09-17'),
+('OUTFIT_HOODIE_COLLECTION-S','Sweatshirt "Collection" S','Hoodie "Collection" S','Sweatshirt "Collection" S','OUTFIT','HOODIE','','',23,0,0,'2026-09-17'),
+('OUTFIT_HOODIE_COLLECTION-XL','Sweatshirt "Collection" XL','Hoodie "Collection" XL','Sweatshirt "Collection" XL','OUTFIT','HOODIE','','',13,0,0,'2026-09-17'),
+('OUTFIT_HOODIE_SFESTIVAL-RED','Sweat capuche Super Festival rouge','Sweatshirt Super Festival RED','Sweatshirt com capuz Super Festival vermelha','OUTFIT','HOODIE','','',10,0,0,null),
+('OUTFIT_TSHIRT_BOTTLESTFF-BLK','T-shirt noir bouteille SP (staff)','T-shirt black bottle (staff)','T-shirt preta garrafa (staff)','OUTFIT','TSHIRT','Carton lot de 25 : 3XL + 12L + 10M','',90,0,0,'2026-07-20'),
+('OUTFIT_TSHIRT_BOTTLESTFF-RED','T-shirt rouge bouteille SP (Staff)','T-shirt red bottle (staff)','T-shirt vermelha garrafa (staff)','OUTFIT','TSHIRT','Carton lot de 25 : 3XL + 12L + 10M','Plus vrac de sale dans un carton environ 30',138,0,0,'2026-12-04'),
+('OUTFIT_TSHIRT_COLLECTION-L','T-shirt "Collection" L','T-shirt "Collection" L','T-shirt "Collection" L','OUTFIT','TSHIRT','','',0,0,0,'2026-09-17'),
+('OUTFIT_TSHIRT_COLLECTION-M','T-shirt "Collection" M','T-shirt "Collection" M','T-shirt "Collection" M','OUTFIT','TSHIRT','','',30,0,0,'2026-09-17'),
+('OUTFIT_TSHIRT_COLLECTION-S','T-shirt "Collection" S','T-shirt "Collection" S','T-shirt "Collection" S','OUTFIT','TSHIRT','','',10,0,0,'2026-09-17'),
+('OUTFIT_TSHIRT_COLLECTION-XL','T-shirt "Collection" XL','T-shirt "Collection" XL','T-shirt "Collection" XL','OUTFIT','TSHIRT','','',0,0,0,'2026-05-15'),
+('OUTFIT_TSHIRT_FESTS-BLK','T-shirt Hyper week-end festival Super','T-shirt Hyper weekend festival','T-shirt Hyper Weekend Festival Super','OUTFIT','TSHIRT','Carton de 25','Confirm its really hyperweekend - its looks its not the same',70,0,0,'2026-01-26'),
+('OUTFIT_TSHIRT_FESTSB-BLK','T-shirt Hyper week-end festival Super + Bock','T-shirt Hyper weekend festival','T-shirt Hyper Weekend Festival Super + Bock','OUTFIT','TSHIRT','','Confirm its really hyperweekend - its looks its not the same',0,0,0,'2025-01-01'),
+('OUTFIT_TSHIRT_GUITAR-RED','T-shirt rouge guitare','T-shirt red guitar','T-shirt vermelha guitarra','OUTFIT','TSHIRT','10S + 52M + 26L + 11XL','',95,0,0,null),
+('OUTFIT_TSHIRT_HIPHOP-BLK','T-shirt Hip-Hop','T-shirt Hip Hop Black','T-shirt Hip-Hop preta','OUTFIT','TSHIRT','Carton de 25','',113,0,0,'2025-01-01'),
+('OUTFIT_TSHIRT_MUSICAGF-BLK','T-shirt noir GF musique SB','T-shirt Black GF Musica','T-shirt preta GF Música SB','OUTFIT','TSHIRT','Carton lot de 25 : 3XL + 12L + 10M','',0,0,0,'2026-06-05'),
+('OUTFIT_TSHIRT_MUSICAGF-RED','T-shirt rouge GF musique SB','T-shirt Red GF Musica','T-shirt vermelha GF Música SB','OUTFIT','TSHIRT','Carton lot de 25 : 3XL + 12L + 10M','',0,0,0,'2026-06-05'),
+('OUTFIT_TSHIRT_MUSICAGFSTFF-RED','T-shirt rouge GF musique (staff)','T-shirt Red GF Musica (Staff)','T-shirt vermelha GF Música (staff)','OUTFIT','TSHIRT','Carton lot de 25 : 3XL + 12L + 10M','',1,0,0,'2026-12-02'),
+('OUTFIT_TSHIRT_PLAYMUSIC-BLK','T-shirt noir play musique SB','T-shirt Play musica BLACK','T-shirt preta Play Música SB','OUTFIT','TSHIRT','Carton lot de 25 : 3XL + 12L + 10M','',150,0,0,'2026-12-03'),
+('OUTFIT_TSHIRT_PLAYMUSIC-RED','T-shirt rouge play musique SB','T-shirt Play musica RED','T-shirt vermelha Play Música SB','OUTFIT','TSHIRT','Carton lot de 25 : 3XL + 12L + 10M','',0,0,0,'2026-12-03'),
+('OUTFIT_TSHIRT_SB-WHT','T-shirt blanc logo SP V1','T-shirt white SB','T-shirt branca logótipo SB V1','OUTFIT','TSHIRT','','',8,0,0,'2025-01-01'),
+('OUTFIT_TSHIRT_TAPE-BLK','T-shirt noir cassette','T-shirt Tape Black','T-shirt preta cassete','OUTFIT','TSHIRT','35M + 40L','',0,0,0,'2025-01-01'),
+('POS_ONT_LOGOCORUJA10COM','Logo COM-10 Coruja 10cm','Logo COM-10 Coruja 10cm','Logótipo COM-10 Coruja 10 cm','POS ADVERTISING','ON TRADE','','',0,2,0,'2025-01-01'),
+('POS_ONT_LOGOCORUJA7COM','Logo COM-10 Coruja 7cm','Logo COM-10 Coruja 7cm','Logótipo COM-10 Coruja 7 cm','POS ADVERTISING','ON TRADE','','',0,2,0,'2025-01-01'),
+('POS_ONT_LOGOSB10COM','Logo COM-10 SB 10cm','Logo COM-10 SB 10cm','Logótipo COM-10 SB 10 cm','POS ADVERTISING','ON TRADE','','',0,2,0,'2025-01-01'),
+('POS_ONT_LOGOSB7COM','Logo COM-10 SB 7cm','Logo COM-10 SB 7cm','Logótipo COM-10 SB 7 cm','POS ADVERTISING','ON TRADE','','',0,2,0,'2025-01-01'),
+('POS_ONT_LOGOSBB7COM','Logo COM-10 SBB 7cm','Logo COM-10 SBB 7cm','Logótipo COM-10 SBB 7 cm','POS ADVERTISING','ON TRADE','','',0,3,0,'2025-01-01'),
+('POS_ONT_STICKERA3SB&C','Menu STICKER SB/CORRUJA A3','Menu STICKER SB/CORRUJA A3','Autocolante menu SB/Coruja A3','POS ADVERTISING','ON TRADE','','',0,10,0,'2025-01-01'),
+('POS_ONT_VINYLE100CM','Vinyle : 1m','Vinyl: 1m','Vinil 1 m','POS ADVERTISING','ON TRADE','','',2,0,0,'2026-11-16'),
+('POS_ONT_VINYLE40CM','Vinyle : 40cm','Vinyl: 40cm','Vinil 40 cm','POS ADVERTISING','ON TRADE','','',4,0,0,'2026-11-16'),
+('POS_ONT_VINYLE60CM','Vinyle : 60cm','Vinyl: 60cm','Vinil 60 cm','POS ADVERTISING','ON TRADE','7ok, 1 troué, 2 collés ensembles','',5,1,2,'2026-11-16'),
+('POS_ONT_VINYLE80CM','Vinyle : 80cm','Vinyl: 80cm','Vinil 80 cm','POS ADVERTISING','ON TRADE','5 ok, 1 abimé, 2 collés ensembles','',4,1,3,'2026-11-16'),
+('SIGN_ILLU_CUBE40REDLED','Cube 40cm LED Super Stage, LED rouge','Cube 40cm LED Super Stage, LED red','Cubo 40 cm LED Super Stage, LED vermelho','SIGN','ILLUMINATED','','',0,0,2,'2025-11-01'),
+('SIGN_ILLU_CUBE80REDLED','Cube 80cm LED Super Stage, LED rouge','Cube 80cm LED Super Stage, LED red','Cubo 80 cm LED Super Stage, LED vermelho','SIGN','ILLUMINATED','Cassé','80x80 carré',0,0,1,'2025-11-01'),
+('SIGN_ILLU_FAKEAMPLISB','Enseigne ampli (factice)','Amplifier sign (fake)','Placa amplificador (falso)','SIGN','ILLUMINATED','jaune : vis manquant a l''arriere','',4,4,6,'2026-12-08'),
+('SIGN_ILLU_GUITARLED','Guitare avec LED','Guitar with LED','Guitarra com LED','SIGN','ILLUMINATED','8 ok, 6 moyen et sans chargeur','Bandes LED parfois décollées, manque 6 chargeurs',3,5,0,'2026-11-16'),
+('SIGN_ILLU_NEONVINYL','Vinyles néon','Neon vinyls','Vinis néon','SIGN','ILLUMINATED','','40cm longueur /50cm largeur',2,0,0,'2025-12-12'),
+('SIGN_ILLU_REDLOGOSB','Enseigne logo SB néon','SB neon sign','Placa néon logótipo SB','SIGN','ILLUMINATED','M =chargeur manquant B=6 abimés','4 sans prise ni controleur, 3 sans prise, 3 sans variateur',4,3,0,'2026-12-08'),
+('SIGN_ILLU_SB100x170','Enseigne SB 100x70cm LED sur Plexiglass avec variateur','SB Plexiglass sign with dimmer LED 100x70cm','Placa SB 100x70 cm LED em acrílico com regulador','SIGN','ILLUMINATED','','',1,0,0,'2026-10-27'),
+('SIGN_ILLU_TVACTIVATION','Dispositif TV cathodiques','TV activation','Dispositivo de televisores antigos','SIGN','ILLUMINATED','','',0,1,0,'2026-02-18'),
+('SIGN_ILLU_VINTAGE-INROCK','Enseigne "Les Inrocks" pour SCLUB120','Sign "Les Inrocks" for Vintage LED SCLUB120','Placa "Les Inrocks" para SCLUB120','SIGN','ILLUMINATED','Lettre "L" cassée 2 fois, recollée mais fragile','',1,0,0,'2026-03-18'),
+('SIGN_ILLU_VINTAGE-SBOCK160','Enseigne vintage ampoules "SB" 160cm','Vintage BULB sign "SUPERBOCK" 160cm','Placa vintage de lâmpadas "SB" 160 cm','SIGN','ILLUMINATED','','',0,1,2,'2026-10-08'),
+('SIGN_ILLU_VINTAGE-SBOCK160STAGE','Enseigne vintage ampoules "SB+STAGE" 160cm','Vintage BULB sign "SUPERBOCK+STAGE" 160cm','Placa vintage de lâmpadas "SB+STAGE" 160 cm','SIGN','ILLUMINATED','','',0,5,1,'2025-10-01'),
+('SIGN_ILLU_VINTAGE-SCLUB120','Enseigne vintage LED "SUPER CLUB" 120cm','Vintage LED sign "SUPER CLUB" 120cm','Placa vintage LED "SUPER CLUB" 120 cm','SIGN','ILLUMINATED','"P" tient avec du ruban adhésif','',0,0,0,'2025-10-01'),
+('SIGN_ILLU_VINTAGE-SSTAGE120','Enseigne vintage LED "SUPER STAGE" 120cm','Vintage LED sign "SUPER STAGE" 120cm','Placa vintage LED "SUPER STAGE" 120 cm','SIGN','ILLUMINATED','','',5,0,0,'2026-03-18'),
+('SIGN_ILLU_VINTAGE-SSTAGE70','Enseigne vintage LED "SUPER STAGE" 70cm','Vintage LED sign "SUPER STAGE" 70cm','Placa vintage LED "SUPER STAGE" 70 cm','SIGN','ILLUMINATED','','',2,0,0,'2025-10-01'),
+('SIGN_ILLU_WHITE-SB120','Enseigne blanche "SB" plexi 120cm','White Sign SB plexiglass 120cm','Placa branca "SB" acrílico 120 cm','SIGN','ILLUMINATED','','',2,0,0,'2026-10-09'),
+('SIGN_ILLU_WHITE-SB160','Enseigne blanche "SB" plexi 160cm','White Sign SB plexiglass 160cm','Placa branca "SB" acrílico 160 cm','SIGN','ILLUMINATED','','Ne se sépare pas (en un seul bloc)',0,8,0,'2026-06-15'),
+('SIGN_ILLU_WHITE-SB165','Enseigne blanche "SB" plexi 165cm','White Sign SB plexiglass 165cm','Placa branca "SB" acrílico 165 cm','SIGN','ILLUMINATED','','1 avec rayure sur le U. Hauteur = 21cm',0,1,1,'2026-06-15'),
+('SIGN_ILLU_WHITE-SB178','Enseigne blanche "SB" plexi 178cm','White Sign SB plexiglass 178cm','Placa branca "SB" acrílico 178 cm','SIGN','ILLUMINATED','1 sans pied, plastiques abimés','',0,1,0,'2026-01-26'),
+('SIGN_ILLU_WHITE-SB377','Enseigne blanche "SB" plexi 377cm','White Sign SB plexiglass 377cm','Placa branca "SB" acrílico 377 cm','SIGN','ILLUMINATED','2 ok','superposable / Hauteur 50 cm',0,2,0,'2026-06-01'),
+('SIGN_ILLU_WHITE-SB70','Enseigne blanche "SB" plexi 70cm','White Sign SB plexiglass 70cm','Placa branca "SB" acrílico 70 cm','SIGN','ILLUMINATED','','',3,0,0,null),
+('SIGN_PANEL_HYPERPANEL180M1','Panneau SB HYPER W FEST 180x100 M1','Hyper Weekend Fest Panel 180x100cm M1','Painel SB Hyper Weekend Fest 180x100 M1','SIGN','PANEL','','Le panneau M1, M2 et M3 se suivent',0,2,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANEL180M2','Panneau SB HYPER W FEST 180x100 M2','Hyper Weekend Fest Panel 180x100cm M2','Painel SB Hyper Weekend Fest 180x100 M2','SIGN','PANEL','','Le panneau M1, M2 et M3 se suivent',0,3,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANEL180M3','Panneau SB HYPER W FEST 180x100 M3','Hyper Weekend Fest Panel 180x100cm M3','Painel SB Hyper Weekend Fest 180x100 M3','SIGN','PANEL','','Le panneau M1, M2 et M3 se suivent',0,1,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANEL180M4','Panneau SB HYPER W FEST 180x100 M4','Hyper Weekend Fest Panel 180x100cm M4','Painel SB Hyper Weekend Fest 180x100 M4','SIGN','PANEL','','Le panneau M4 et M5 se suivent',0,1,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANEL180M5','Panneau SB HYPER W FEST 180x100 M5','Hyper Weekend Fest Panel 180x100cm M5','Painel SB Hyper Weekend Fest 180x100 M5','SIGN','PANEL','','Le panneau M4 et M5 se suivent',0,2,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANEL180M6','Panneau SB HYPER W FEST 180x100 M6','Hyper Weekend Fest Panel 180x100cm M6','Painel SB Hyper Weekend Fest 180x100 M6','SIGN','PANEL','','',0,2,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANEL220M1','Panneau SB HYPER W FEST 220x100 M1','Hyper Weekend Fest Panel 220x100 M1','Painel SB Hyper Weekend Fest 220x100 M1','SIGN','PANEL','','Le panneau M1 et M2 se suivent',0,1,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANEL220M2','Panneau SB HYPER W FEST 220x100M2','Hyper Weekend Fest Panel 220x100 M2','Painel SB Hyper Weekend Fest 220x100 M2','SIGN','PANEL','','Le panneau M1 et M2 se suivent',0,1,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANEL225M1','Panneau SB HYPER W FEST 225x100 M1','Hyper Weekend Fest Panel 225x100 M1','Painel SB Hyper Weekend Fest 225x100 M1','SIGN','PANEL','','Le panneau M1 et M2 se suivent',0,2,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANEL225M2','Panneau SB HYPER W FEST 225x100 M2','Hyper Weekend Fest Panel 225x100 M2','Painel SB Hyper Weekend Fest 225x100 M2','SIGN','PANEL','','Le panneau M1 et M2 se suivent',0,2,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANELA220','Panneau SB HYPER W FEST angle 220x100','Hyper Weekend Fest Panel angle 220x100cm','Painel SB Hyper Weekend Fest canto 220x100','SIGN','PANEL','Cassé','Le panneau fait 180x100cm + l''angle de 40x100cm',0,1,0,'2025-01-01'),
+('SIGN_PANEL_HYPERPANELA260','Panneau SB HYPER W FEST 260x100','Hyper Weekend Fest Panel angle 260x100','Painel SB Hyper Weekend Fest canto 260x100','SIGN','PANEL','Cassé','Le panneau fait 120x100cm + l''angle de 40x100cm',0,1,0,'2025-01-01'),
+('SIGN_STICKER_HYPERWFEST50x20','Sticker imprimée SB HYPER WEEKEND 50x20cm','Hyper Weekend Fest Printed 50x20cm','Autocolante impresso SB Hyper Weekend 50x20 cm','SIGN','STICKER','','',24,0,0,'2025-01-01'),
+('SIGN_TARPAULIN_FDLMPARTY200','Bache "Block Party" FDLM 200x160cm','Printed Tarpaulin "Block Party" 200x160','Lona "Block Party" FDLM 200x160 cm','SIGN','TARPAULIN','','',0,0,4,'2025-01-01'),
+('SIGN_TARPAULIN_FDLMPARTY22','Bache chaussette "Block Party" FDLM 220x57x57','Printed Tarpaulin "Block Party" 220x57x57','Lona tubular "Block Party" FDLM 220x57x57','SIGN','TARPAULIN','','',0,0,7,'2025-01-01'),
+('SIGN_TARPAULIN_FDLMPARTY240','Bache "Block Party" FDLM 240x160cm','Printed Tarpaulin "Block Party" 240x160','Lona "Block Party" FDLM 240x160 cm','SIGN','TARPAULIN','','',0,0,13,'2025-01-01'),
+('SIGN_TARPAULIN_HYPERWFEST180x100','Bache imprimée SB HYPER WEEKEND 180x100cm','Hyper Weekend Fest Printed 180x100cm','Lona impressa SB Hyper Weekend 180x100 cm','SIGN','TARPAULIN','','Légérement sale + trace de colle sur les extrémités',0,5,0,'2026-01-26'),
+('SIGN_TARPAULIN_HYPERWFEST300x100','Bache imprimée SB HYPER WEEKEND 300x100cm','Hyper Weekend Fest Printed 300x100cm','Lona impressa SB Hyper Weekend 300x100 cm','SIGN','TARPAULIN','','',4,0,0,null),
+('SIGN_TARPAULIN_HYPERWFEST600x100','Bache imprimée SB HYPER WEEKEND 600x100cm','Hyper Weekend Fest Printed 600x100cm','Lona impressa SB Hyper Weekend 600x100 cm','SIGN','TARPAULIN','','Sale et abimée à certains endroits, séparable en 2 parties de 600x100',0,2,0,'2026-01-26'),
+('TECH_ACCESS_TRIPOD','Trépied pour suspendre néon SB LED','Tripod for hanging Néon SB LED','Tripé para suspender néon SB LED','TECH','ACCESSORIES','','',1,0,0,'2025-12-12')
+on conflict (reference) do nothing;
+
+insert into public.photos (article_id, url, position)
+select a.id, v.url, 0 from (values
+('BARVM_BARMATS_CORUJA','/photos/seed/1pLnJkiAdnFk6O6FVrH4avZ6vH362xW4G.jpg'),
+('BARVM_BARMATS_SB-BLACK','/photos/seed/1hHOyE_Zndt61fIoRHBL9csm_Egub8vqC.jpg'),
+('BARVM_BARMATS_SB-BLACKV2','/photos/seed/1jiH7kc0mcEEuNxaD2ty07bAzfFFuVf4S.jpg'),
+('BARVM_BARMATS_SB-BLACKV3','/photos/seed/14j7AKI-6WToGNDIoq4uDQDh8e07-FxN1.jpg'),
+('BARVM_BARMATS_SB-RED','/photos/seed/1dXH1BSqgbG0doDuQijBK9BC4Jhxnzu7H.jpg'),
+('BARVM_BOTTLECRATE_SB','/photos/seed/1USU2qUMGqf0ZkSin-rzGmFtxE59A-n44.jpg'),
+('BARVM_BOTTLECRATE_WALL','/photos/seed/1375h12ieYqw2h0-46x3D41NORLxlBBZv.jpg'),
+('BARVM_BUCKET_SB-METALV1','/photos/seed/1K_NLUQcOzfy2hWLTfDPgIjxfZ0SYYpzq.jpg'),
+('BARVM_BUCKET_SB-METALV2','/photos/seed/1vozm6v6LmmW1sWi0SBy2ofiKhzmkLvD_.jpg'),
+('BARVM_BUCKET_SB-RED','/photos/seed/12kdAu4RljVIdtCBnSeaaOzW_z0MfNtjh.jpg'),
+('BARVM_DECAP_MAGSB','/photos/seed/1dmZ5UVA081Cww0Qsy0y759Yuvb81mZwo.jpg'),
+('BARVM_DECAP_METALSB-M','/photos/seed/1VXCpETwK22WpJCQvXFwoq5wqxk4vQKxD.jpg'),
+('BARVM_DECAP_METALSB-S','/photos/seed/1DfOehQKaTz7YTIlev0le1xrd48aKq3-Q.jpg'),
+('BARVM_DECAP_REDSBV','/photos/seed/10h5wlSFeISZU-AiU4Iq4OOkN5r32xWbw.jpg'),
+('BARVM_DECO_BALLONCLOSURECLIP','/photos/seed/1VfMU5YHRXVEJpCv3YxqDRZNn9Brmg-De.jpg'),
+('BARVM_DECO_BALLONSB','/photos/seed/1jNF5mY-eJnlCfI2085258YM4Ne6oGGPE.jpg'),
+('BARVM_DECO_BALLONSBXL','/photos/seed/1PlsrpzuO4L3BOcGQgy-xtaHfcK8qSjpe.jpg'),
+('BARVM_DECO_BALLONWEIGHT170G','/photos/seed/1jOgkWrtDvypm9ep9weR0ppr82mIgRtQy.jpg'),
+('BARVM_DECO_FLOWERWALL','/photos/seed/1hg8x9VTgOPMebuJ6AFURhpC1geqqOMH_.jpg'),
+('BARVM_DECO_LANTERNS','/photos/seed/1P5p2yuuUuwRbCphst_rzFWbeqQClfQ3I.jpg'),
+('BARVM_DECO_LIGHTBGARLANDS','/photos/seed/1pVk7_ZZL0Kub_LS7Pb71GgX1d_cmSJT6.jpg'),
+('BARVM_DECO_SBGARLANDS','/photos/seed/1QbVtEQe9bkFRMGOa5myueKGewsgJxrrB.jpg'),
+('BARVM_ECUP_COR50V1','/photos/seed/1xfh33BpezCvC17DPr7vYF2WLb9esei0L.jpg'),
+('BARVM_ECUP_SPB25-V2','/photos/seed/1JUKag8dhlggTe8tLcUm4dKYw7UtPztq_.jpg'),
+('BARVM_ECUP_SPB25-V3','/photos/seed/1atxvJ9uoryfFu7fl-BGXxvrj9JqUXSUC.jpg'),
+('BARVM_ECUP_SPB50-V1','/photos/seed/1Nw6sDwBT7L-CGv5x_SuXZs90Ig8gsh3U.jpg'),
+('BARVM_ECUP_SPB50-V2','/photos/seed/1A_-m1-JkHj7WRg5XVPShiA2fm9Fus5dE.jpg'),
+('BARVM_ECUP_SPB50-V3','/photos/seed/13oIrG3zE_KewPzG7lXIwR-Ecy42mMLxH.jpg'),
+('BARVM_MAC_CORUJA','/photos/seed/1uz7ym4fYgqXNQH9QZ_CdbUNpAnfPMZbc.jpg'),
+('BARVM_MAC_SPBW','/photos/seed/1epi4uF-mjP_NvjbQ7xjqlVU4NchqEpYs.jpg'),
+('BARVM_MAC_XLSPBW','/photos/seed/10Ei5NyMQkaJksyh0EDKZ0my9506DgdaA.jpg'),
+('BARVM_MAC_XLSPBW-V2','/photos/seed/1JeyXW9AmWBYrJFu8vVh2EuaB2gttDaxp.jpg'),
+('BARVM_MAC_CAVAL','/photos/seed/19bxmaNCMLXVkgKy1_gwngDLxsZ73g9f_.jpg'),
+('BARVM_MAC_SB','/photos/seed/1uDeqAgXlKIav6oPH_aTKvUS9YQF3CmMv.jpg'),
+('BARVM_PICHER_1.5L','/photos/seed/13PqnQ_7tN3ijn4Wc-tEygVtDe55rgoip.jpg'),
+('BARVM_SIDEWALK_SBMENU-AMPLI','/photos/seed/1ngtC5UrPFgZX3Swg82HvSleKXPVXHnJe.jpg'),
+('BARVM_SIDEWALK_SBMENU-V1','/photos/seed/1TWoLz8R6xwDQdCC3O7YacdDxJtoiCZOb.jpg'),
+('BARVM_TAPH_CORUJA','/photos/seed/1qOhpjZVCuYCLd94pqB3Q_n8aMbF9U-RA.jpg'),
+('BARVM_TAPH_SB-GREY','/photos/seed/1aaAIVUoRQC6vz7l3iXQhgoim7S1KWrTG.jpg'),
+('BARVM_TAPH_SB-RED','/photos/seed/14whwEx3gWuRfi4wQl2UZCBR9uB0UNoc_.jpg'),
+('BARVM_TAPH_SBW','/photos/seed/19W25vtlub8c9mXrSviTExQETseo1J5Db.jpg'),
+('DRINKS_BEER00_BOTTLE00SB33','/photos/seed/10vRI1GZleRl-emlZGWyWCCt5dXDrxWO8.jpg'),
+('DRINKS_SOFT_BOTTELPEDRAS25','/photos/seed/1jWngiGP7ZxpSuLQCELouZkp83EQWCaUZ.jpg'),
+('DRINKS_SOFT_VITALIS33','/photos/seed/1SEqMkE9L-Bh7QNmPM2o2_Y-G8I-oCVtY.jpg'),
+('DRINKS_BEER_BOTTLECORUJA33','/photos/seed/1h3cx5ZYVlkqoQmuuw7zEzxJ-4KOgBjVI.jpg'),
+('DRINKS_BEER_BOTTLESB25','/photos/seed/1M1J_fn6oh2tbPR2nGCiWXtw9iZZn_ceA.jpg'),
+('DRINKS_BEER_BOTTLESB33','/photos/seed/1RBR6LvJJYOcd3vR9sWUC29nTV0KQ26iQ.jpg'),
+('DRINKS_BEER_CANCORUJA33','/photos/seed/12VgR7O9El9ImBVv-hxeNVIMi3mpLRCgS.jpg'),
+('DRINKS_BEER_CANSB50','/photos/seed/17F7JUzpuTeHJjClW1x8EPxbcNWofq-gp.jpg'),
+('DRINKS_BEER_CO2','/photos/seed/12VgR7O9El9ImBVv-hxeNVIMi3mpLRCgS.jpg'),
+('DRINKS_BEER_KEG30LCORUJA','/photos/seed/12VgR7O9El9ImBVv-hxeNVIMi3mpLRCgS.jpg'),
+('DRINKS_BEER_KEG30LSB','/photos/seed/12VgR7O9El9ImBVv-hxeNVIMi3mpLRCgS.jpg'),
+('FUR_BARREL_CORUJA','/photos/seed/1Bu9uFzbKtkzuT2LPLTgps_WJRcts7vUa.jpg'),
+('FUR_BARREL_HIGHTABLE-SPB','/photos/seed/1-wSkMhCu-ttD8f5J3530dmngjL-_TG7-.jpg'),
+('FUR_BARREL_KEGSTOOL30L-SPB','/photos/seed/1pwmoxfAcu8Df7Zn3xsDSdM1PhVCIvs7Z.jpg'),
+('FUR_BARREL_SPB','/photos/seed/1bCuB-69VhTjIjz3C202XLa3-phXmaxH6.jpg'),
+('FUR_BENCH_DARKW150','/photos/seed/1OKOU6kIAug1_unqGJ5rJYlbGcYqrdIii.jpg'),
+('FUR_BENCH_DARKW160','/photos/seed/1WylThcZDaIbuEFGEUj7opCE4-1dfo7Th.jpg'),
+('FUR_BENCH_LIGHTW220','/photos/seed/1yQKOf3Of9gl_oh9nXzTlZ3hmZQVO4Cya.jpg'),
+('FUR_CHAIR_BARREL-SPB','/photos/seed/1MWQ1EB0_JxE0_AVdYHZkgn2oamStH-Og.jpg'),
+('FUR_CHAIR_ILLUM','/photos/seed/1JLVPUlqazZbqqDmtPvodxDmvpLRc_bBS.jpg'),
+('FUR_CHAIR_SKATE','/photos/seed/1aQxUZ6-UpygZrs9s_M5qP6vsCX9ciJgN.jpg'),
+('FUR_COUNTER_FOLDABLE150','/photos/seed/1x0jy5ybkzzBgm73AKB0539NeACzcIGko.jpg'),
+('FUR_COUNTER_HEXABAR','/photos/seed/1cx00VTO1naWiWTOEpyXH331Io654kGLp.jpg'),
+('FUR_COUNTER_METAL300','/photos/seed/1R0OI8kjXzkuAxq10KHdWV2UXqJLXodoq.jpg'),
+('FUR_COUNTER_SKATERAMP','/photos/seed/1OiHh__3UY_8_T_LWWSadIS6O4DDBrr8k.jpg'),
+('FUR_DECKCHAIR_RRV1','/photos/seed/1KI13CuT4Eiw7eGPuwJCxbKtwgP9FZe3n.jpg'),
+('FUR_DECKCHAIR_RRV2','/photos/seed/1HO2bgPnz4xab0Zv0B5ljiA7GcDb57s5P.jpg'),
+('FUR_DECKCHAIR_RW','/photos/seed/1LhXJ-RBT1KAEP-fNFjrWvEeGB8kRCJys.jpg'),
+('FUR_FRIDGE_CAN63L','/photos/seed/1nBnZlw_-nD38mMYhqUV_7zUHDrpO0yKP.jpg'),
+('FUR_FRIDGE_FC70L','/photos/seed/1DfyXk36Gsy3oHXzKB2GRrxkURCOliLb6.jpg'),
+('FUR_FRIDGE_SALGADAS75L','/photos/seed/1Mbm2UaW-2XcskxEGMCPmJBjJqmfH3pV4.jpg'),
+('FUR_FRIDGE_SB245L','/photos/seed/182kN5Ah4tkeqDuQJQLq16Pb18_6PKV9s.jpg'),
+('FUR_FRIDGE_SB286L','/photos/seed/1A6uyvTkbs0Y4CBiU0cHAwNYzasFUgZN0.jpg'),
+('FUR_FRIDGE_SCXS30L','/photos/seed/1WJw_fFyc1vjc-0PUKpE7unKuk-ZtYSOH.jpg'),
+('FUR_FRIDGE_SCXS50L','/photos/seed/14PpbRypwiq04VhVfize0w7pHduLfbNJc.jpg'),
+('FUR_FRIDGE_SLIM125L','/photos/seed/1He2tcfKco1h5EO-ya14UO40eccysTNhF.jpg'),
+('FUR_MACHINE_BEERTAP-V1','/photos/seed/1X4zxo3azLH33pg0DJlfE55XlFg_25O_r.jpg'),
+('FUR_MACHINE_BEERTAP-V2','/photos/seed/1X4zxo3azLH33pg0DJlfE55XlFg_25O_r.jpg'),
+('FUR_MACHINE_SPAREBEERTAP','/photos/seed/1Edzx4qs3SqamQK67QfC80NPs1a_PhAIS.jpg'),
+('FUR_MACHINE_WTO-1','/photos/seed/1hy2h1OVcvL6y0WX4Y4unpDGYLM-rCTLF.jpg'),
+('FUR_MACHINE_WTO-2','/photos/seed/1QjSjOGzOLAyAUzW2aeVkB9fLJPI7A86Q.jpg'),
+('FUR_PARASOL_BASE200','/photos/seed/1oW9e9VCc4bLC3GLhm6xX5H05YIQ4m5yZ.jpg'),
+('FUR_PARASOL_BASE300','/photos/seed/15NCK21YRppkso08yVc38J8xXapq7mX5K.jpg'),
+('FUR_PARASOL_RR200','/photos/seed/1hIbnBkzzmpjbEN1yfTvernD6j_yKNYtu.jpg'),
+('FUR_PARASOL_RR300','/photos/seed/1x8DGcOK1RH_wo0WdOx5Rz23HOEmGQU4k.jpg'),
+('FUR_PARASOL_WR300','/photos/seed/1wiRH3xt637ObPHQ-jjjO3V2q00i6KNp0.jpg'),
+('FUR_PARASOL_WW300','/photos/seed/19yAGhYT-i_VtdbDvDUN6ON1XeQr9UVCJ.jpg'),
+('FUR_POUF_SB-FTAB','/photos/seed/1iuStglkouUJkbSnnbJP-Vratj4Hql62H.jpg'),
+('FUR_POUF_SB-RED','/photos/seed/1z7iemyOQo56uDonTDRv6I9Xg9S4M0yws.jpg'),
+('FUR_SETPALLETS_BENCHNOB','/photos/seed/1tPv7YrDpgJnJrOJtclJFsdqynaY_ji3Z.jpg'),
+('FUR_SETPALLETS_SQUAREBENCH','/photos/seed/1QC5dORxKmBhHYtVZNNlEO04ElueTF3_S.jpg'),
+('FUR_SETPALLETS_COMPLETE-4P','/photos/seed/10ExVmKUOvxddtpHbhUmZdIpTPaFJPVXN.jpg'),
+('FUR_TABLE_DARKW160','/photos/seed/1MyXkzevKT2m_DYDY0OHLNuC9y9E0yuxA.jpg'),
+('FUR_TABLE_ILLUM','/photos/seed/19x_BQC5i3P11aGK4Q6hf2VKikddy8F-t.jpg'),
+('FUR_TABLE_LIGHTW220','/photos/seed/1ZdA34WXny6w4pxn8GALnhzA58OkSysoP.jpg'),
+('FUR_TABLE_SKATE','/photos/seed/1Qf1CEGInvoFJi-l6E9FOScYYgSm_iCLD.jpg'),
+('FUR_TENT_BARNM3X3','/photos/seed/1r03bVIWBMzQ1rXxGEzJZgSy51qoXuZf5.jpg'),
+('FUR_TENT_BEDOUIN10X15','/photos/seed/1tVsYr8ZGXxKP1n94kqVS9DYVYxnCZwdK.jpg'),
+('BARVM_ECUP_DOUGLAS','/photos/seed/1megRui4zjgx7yqHxfv-57khFZOiKTXlH.jpg'),
+('GDIES_BEERCOASTERVINYL','/photos/seed/13VACYsgDgk3-8-MboPW-Ozs1cMocvh_s.jpg'),
+('GDIES_BUBBLEBLOWER','/photos/seed/14WLNCkB80iSn9GbmE2ZkFE0tXV2oUGcy.jpg'),
+('GDIES_ECUP_LEDSB','/photos/seed/1lb6w6zk-3H2u9b83Nbeo0zuuWDpYWHZE.jpg'),
+('GDIES_ECUP_THERMAL','/photos/seed/1j4r8RoQ1zUxxIcwlpR6Vnkdm4cvLDqYR.jpg'),
+('GDIES_FANS','/photos/seed/1KHqxyQX_BbjUFWuzKIEKHLbf4tP_aeu2.jpg'),
+('GDIES_LANYNECKLACE','/photos/seed/1SAIBH6I0qLYVdvOXOUgjLKnaNk3C-9J9.jpg'),
+('GDIES_NECKCUPHOLDER','/photos/seed/19nWwM-IiD7iC2ZOdEwUdxrGd2si9_81h.jpg'),
+('GDIES_BEERCOASTERVINYL-B','/photos/seed/13VACYsgDgk3-8-MboPW-Ozs1cMocvh_s.jpg'),
+('GDIES_PAPERBEERCOASTER','/photos/seed/17Dnh_5ibdS2vIdKqg4nf9_QZBIwQC6IX.jpg'),
+('GDIES_REDGLASSES','/photos/seed/1kyfkt8JVKwKySoPn5jXVlpby4oAVO86U.jpg'),
+('GDIES_SBHBEERGLSS','/photos/seed/1cAqhkiW8Y3LC7WCLDwkcD6k0jGwZc8nF.jpg'),
+('GDIES_SBHBEERGLSSGAME','/photos/seed/13tPTFhycDv5VnDmioO76J1D9XiymPKPz.jpg'),
+('GDIES_TOTEBAG','/photos/seed/1i81n7InizvcXr16NNqCh1LKB0arJAn9a.jpg'),
+('OTHER_GAME_CAPSVOTELED','/photos/seed/1HohKv1iVoVw-u5CZtKrg-XzcUUIT1Q2d.jpg'),
+('OTHER_GAME_BLACKWOODC','/photos/seed/1esCTWyfbg28ZUcBq79PNigNum23F6PYn.jpg'),
+('OTHER_GAME_CAPS','/photos/seed/1eAqrRuwTDBAK5v903WfhmohFn4FaTVG5.jpg'),
+('OTHER_GAME_FOOTBALLTABLE','/photos/seed/1xuO5PozNaDJLKC36ZRaVIik4SeGffesx.jpg'),
+('OTHER_GAME_GUITARBOCK','/photos/seed/1mJ5pTaR3SlCUGSBV_GttxTi22Vk-rT9x.jpg'),
+('OTHER_GAME_REDWOODC','/photos/seed/1Sz46ynaKI3BkSt_2mEUwSI4vfD6mBHXo.jpg'),
+('OTHER_GAME_TOKEN','/photos/seed/1OA0UZ-MJbHFX_O1HejewsuaLDlvPlFhQ.jpg'),
+('OTHER_GAME_WHEELFORTNV2','/photos/seed/12FgthqwnTbdZdYn8T4W_n7B3vEU-XCAR.jpg'),
+('OTHER_GAME_WOODENGAMES','/photos/seed/1dNxjGxxTPqw2FMI5Bf9XPaPZm9_-2nET.jpg'),
+('OTHER_TECH_GTRUSSF34-200CM','/photos/seed/12fNU1HJjWxRG5sqT5v92OMkFIfDhmA4e.jpg'),
+('OTHER_TECH_GTRUSSF34-BASE','/photos/seed/1Fz4uQvY-DJTFqJpwT7Eh9zaoYTUqgZUd.jpg'),
+('OTHER_TECH_GTRUSSF34C30-ANGLE','/photos/seed/1Q_SglvZlafZrunKn7Cgunc6zaelAd0TE.jpg'),
+('OUTFIT_CAP_COLLECTION','/photos/seed/1BJodQh8pvn9_MtkHGAiVnI-RiBZXFhAo.jpg'),
+('OUTFIT_HAT_BOB-BLK','/photos/seed/1q1LAYLdApVFyPHJXGQ4pRiLNbOHFlqiG.jpg'),
+('OUTFIT_HAT_BOB-RED','/photos/seed/1wHkEJHUgBwzrp5jQp8KyjXwXGlR90LaQ.jpg'),
+('OUTFIT_HAT_PANAMA','/photos/seed/1DbGDmZSAZIePzsHAAPdV3kgRmrgyIIg7.jpg'),
+('OUTFIT_HOODIE_COLLECTION-L','/photos/seed/12V8ipyGJCKAH23hyRx-gA4dAcm39y6aG.jpg'),
+('OUTFIT_HOODIE_COLLECTION-M','/photos/seed/12V8ipyGJCKAH23hyRx-gA4dAcm39y6aG.jpg'),
+('OUTFIT_HOODIE_COLLECTION-S','/photos/seed/12V8ipyGJCKAH23hyRx-gA4dAcm39y6aG.jpg'),
+('OUTFIT_HOODIE_COLLECTION-XL','/photos/seed/12V8ipyGJCKAH23hyRx-gA4dAcm39y6aG.jpg'),
+('OUTFIT_HOODIE_SFESTIVAL-RED','/photos/seed/1K4hJLQMCn2PvEjCU_Ni_OkloLEc51kOg.jpg'),
+('OUTFIT_TSHIRT_BOTTLESTFF-BLK','/photos/seed/1Qw9Ykn5u0TAMfVcqDeLZaG8aV_xxD53J.jpg'),
+('OUTFIT_TSHIRT_BOTTLESTFF-RED','/photos/seed/1M6NhFfHp6jV0ZOmJOhwTKPXe7PY6Yps8.jpg'),
+('OUTFIT_TSHIRT_COLLECTION-L','/photos/seed/1lENbDv62rggtHmVsDSu6_0VRJJKO7lQe.jpg'),
+('OUTFIT_TSHIRT_COLLECTION-M','/photos/seed/1lENbDv62rggtHmVsDSu6_0VRJJKO7lQe.jpg'),
+('OUTFIT_TSHIRT_COLLECTION-S','/photos/seed/1lENbDv62rggtHmVsDSu6_0VRJJKO7lQe.jpg'),
+('OUTFIT_TSHIRT_COLLECTION-XL','/photos/seed/1lENbDv62rggtHmVsDSu6_0VRJJKO7lQe.jpg'),
+('OUTFIT_TSHIRT_FESTS-BLK','/photos/seed/1FQCgb7FoyZ4Tp40KMfxSTnhEvhk_GxXv.jpg'),
+('OUTFIT_TSHIRT_FESTSB-BLK','/photos/seed/1Zm2c4RcVhX4QLUa-xOMGIH_hvS_Mwwz7.jpg'),
+('OUTFIT_TSHIRT_GUITAR-RED','/photos/seed/1CLgElAeRpPohpgUFGYtUTm_-3HFTYTyf.jpg'),
+('OUTFIT_TSHIRT_HIPHOP-BLK','/photos/seed/1nLog6O7tN5Rc5_YLy-SWSUKr_m7Mr0-9.jpg'),
+('OUTFIT_TSHIRT_MUSICAGF-BLK','/photos/seed/1pljmgJshJONwt7JZ1W0T1uAp0U_niTfB.jpg'),
+('OUTFIT_TSHIRT_MUSICAGF-RED','/photos/seed/1LCKcMaSgPKuNB4NzDwE0fQ-xQThIKCoL.jpg'),
+('OUTFIT_TSHIRT_MUSICAGFSTFF-RED','/photos/seed/1S7ovElPhKazMWD9UpjVMRVjfgdxWNLUy.jpg'),
+('OUTFIT_TSHIRT_PLAYMUSIC-BLK','/photos/seed/1Ydj5nbXEBbTywZ4BKTwbFr82HcyEkeZT.jpg'),
+('OUTFIT_TSHIRT_PLAYMUSIC-RED','/photos/seed/1QpUdMfXF7C6u44IGacjISDmCRqC1v4Y5.jpg'),
+('OUTFIT_TSHIRT_SB-WHT','/photos/seed/1gH2Sjw7GlmWYto--HEgxi1EOcliqz2Na.jpg'),
+('OUTFIT_TSHIRT_TAPE-BLK','/photos/seed/1rCfDeM-pLUO3JfbB5OU7ckKGuyJdUtni.jpg'),
+('POS_ONT_LOGOCORUJA10COM','/photos/seed/1FG_yUKoEUFrbIZXQ3kNp4OCsoVq0tqaB.jpg'),
+('POS_ONT_LOGOCORUJA7COM','/photos/seed/1W-fD4RLowVKEx0PcP8kogmht6VYyYgFC.jpg'),
+('POS_ONT_LOGOSB10COM','/photos/seed/1Uu_5kzq40Dh3mC7oiDvPanfgX847cz5Z.jpg'),
+('POS_ONT_LOGOSB7COM','/photos/seed/1Uu_5kzq40Dh3mC7oiDvPanfgX847cz5Z.jpg'),
+('POS_ONT_LOGOSBB7COM','/photos/seed/100uQ0kg7KP_IBDHDQPZcVcl_QRrnD8S_.jpg'),
+('POS_ONT_STICKERA3SB&C','/photos/seed/1P7vJ0hxtEWugrSgj5Hdnz__jEs4s5EbB.jpg'),
+('POS_ONT_VINYLE100CM','/photos/seed/1U3xK36-2hjydDFFXdf0kwCKZiNk96naB.jpg'),
+('POS_ONT_VINYLE40CM','/photos/seed/12SatgHLi3unLqTKxa1V7eJND74g-O_x_.jpg'),
+('POS_ONT_VINYLE60CM','/photos/seed/1THOdIrLAKHJj0qRuCbxsn9ZCj8G_S8uk.jpg'),
+('POS_ONT_VINYLE80CM','/photos/seed/1LC89cxOFN-tB0o5iuCQJW0mXmcyBlH7g.jpg'),
+('SIGN_ILLU_CUBE40REDLED','/photos/seed/1WF2awxpK63QgOz7notKDeElcJP-k0e9i.jpg'),
+('SIGN_ILLU_CUBE80REDLED','/photos/seed/1WtepKObeoevnzSNN6CnOHxc8ASPmgjYY.jpg'),
+('SIGN_ILLU_GUITARLED','/photos/seed/1UOkZJGvYo6sS77eeUqFPp7fbAe3-3j_F.jpg'),
+('SIGN_ILLU_REDLOGOSB','/photos/seed/1x6PDnyD80oepNjrRSXeh8bMnvMZwiLU5.jpg'),
+('SIGN_ILLU_SB100x170','/photos/seed/1Ax79asXH-vfZ3E3vaVk3_GynsQXE5yZ2.jpg'),
+('SIGN_ILLU_TVACTIVATION','/photos/seed/1BCpkPydZCFSjlKGbvDaG4hSbj3-HjU4z.jpg'),
+('SIGN_ILLU_WHITE-SB165','/photos/seed/1ENwE-A7HCBJ5MjKObquSbhzmUJtlmVl-.jpg'),
+('SIGN_PANEL_HYPERPANELA260','/photos/seed/1b3CDmkMs0GsgqO0s4JI2ZvLtDjKIfaFZ.jpg'),
+('SIGN_TARPAULIN_FDLMPARTY240','/photos/seed/1i4W2YVC8eMo-SQIWVanmJyjQZfzDTNGP.jpg'),
+('SIGN_TARPAULIN_HYPERWFEST300x100','/photos/seed/1KtwoveIjudBlu6d4MVR7Ub6kJyBGWUrC.jpg')
+) as v(ref, url) join public.articles a on a.reference = v.ref
+where not exists (select 1 from public.photos p where p.article_id = a.id and p.url = v.url);
