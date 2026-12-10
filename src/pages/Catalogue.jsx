@@ -5,41 +5,39 @@ import { cart, useCart } from '../lib/cart'
 import { useAuth } from '../lib/auth.jsx'
 import { articleName, catLabel, normalize, unitCode } from '../lib/format'
 import { Modal, Gallery, StateCounts, StateDot, Thumb, Loading, ErrorBox, Empty } from '../components/ui.jsx'
-import { Flag, StepsIcon, WarnSign } from '../components/Icons.jsx'
-import { BarScene, StringLights } from '../components/Decor.jsx'
+import { StepsIcon, WarnSign } from '../components/Icons.jsx'
+import LangSwitch from '../components/LangSwitch.jsx'
+import { useLang } from '../lib/i18n.jsx'
+import { addToCart } from '../lib/addArticle.js'
 
-const LANGS = [{ k: 'fr', l: 'FR' }, { k: 'en', l: 'EN' }, { k: 'pt', l: 'PT' }]
 const T = {
   fr: { search: 'Rechercher un article (ex. : frigo, parasol, ecocup…)', all: 'Tout', empty: 'Afficher les articles épuisés', inStock: 'en stock', add: 'Ajouter à ma sélection', units: 'Références individualisées', choose: 'Choisir', chosen: 'Sélectionné', qty: 'Quantité', selection: 'Ma sélection', create: 'Créer la demande', noResult: 'Aucun article ne correspond à ta recherche.', out: 'Sorti', anyUnit: 'Ou laisser Keemia choisir les références :', dims: 'Dimensions', weight: 'Poids', length: 'L', width: 'l', height: 'H', bad: 'Contient des pièces en mauvais état' },
-  en: { search: 'Search an item (e.g. fridge, parasol, ecocup…)', all: 'All', empty: 'Show out-of-stock items', inStock: 'in stock', add: 'Add to my selection', units: 'Individualised references', choose: 'Choose', chosen: 'Selected', qty: 'Quantity', selection: 'My selection', create: 'Create the request', noResult: 'No item matches your search.', out: 'Out', anyUnit: 'Or let Keemia pick the references:', dims: 'Dimensions', weight: 'Weight', length: 'L', width: 'W', height: 'H', bad: 'Some pieces are in bad condition' },
-  pt: { search: 'Procurar um artigo (ex.: frigorífico, guarda-sol, copo…)', all: 'Tudo', empty: 'Mostrar artigos esgotados', inStock: 'em stock', add: 'Adicionar à minha seleção', units: 'Referências individualizadas', choose: 'Escolher', chosen: 'Selecionado', qty: 'Quantidade', selection: 'A minha seleção', create: 'Criar o pedido', noResult: 'Nenhum artigo corresponde à pesquisa.', out: 'Fora', anyUnit: 'Ou deixar a Keemia escolher as referências:', dims: 'Dimensões', weight: 'Peso', length: 'C', width: 'L', height: 'A', bad: 'Algumas peças estão em mau estado' },
 }
 
 export default function Catalogue() {
   const { data, error } = useStock()
   const { isStaff } = useAuth()
   const selection = useCart()
-  const [lang, setLang] = useState(localStorage.getItem('lang') || 'fr')
+  const { lang } = useLang()
   const [search, setSearch] = useState('')
   const [cat, setCat] = useState('')
   const [showEmpty, setShowEmpty] = useState(false)
   const [open, setOpen] = useState(null)
-  const t = T[lang]
-
-  const changeLang = (l) => { setLang(l); localStorage.setItem('lang', l) }
+  const t = T.fr
 
   const categories = useMemo(() => data ? [...new Set(data.list.map((a) => a.category))].sort() : [], [data])
   const filtered = useMemo(() => {
     if (!data) return []
     const s = normalize(search).trim()
     return data.list.filter((a) => {
+      if (a.pending && !isStaff) return false
       if (cat && a.category !== cat) return false
       if (!showEmpty && a.total === 0 && !s) return false
       if (!s) return true
       const hay = normalize([a.name_fr, a.name_en, a.name_pt, a.reference, a.subcategory, catLabel(a.category, 'fr'), catLabel(a.category, 'en'), catLabel(a.category, 'pt')].join(' '))
       return s.split(/\s+/).every((w) => hay.includes(w))
     })
-  }, [data, search, cat, showEmpty])
+  }, [data, search, cat, showEmpty, isStaff])
 
   const grouped = useMemo(() => {
     const g = {}
@@ -50,15 +48,11 @@ export default function Catalogue() {
   return (
     <div className="page">
       <section className="hero">
-        <StringLights />
-        <BarScene />
         <div>
           <h1>Le stock <em>Super Bock</em></h1>
           <p>Consulte le matériel disponible et prépare tes demandes de livraison et de récupération.</p>
         </div>
-        <div className="lang-switch">
-          {LANGS.map((l) => <button key={l.k} className={lang === l.k ? 'active' : ''} onClick={() => changeLang(l.k)}><Flag lang={l.k} />{l.l}</button>)}
-        </div>
+        <LangSwitch />
       </section>
 
       <div className="toolbar sticky">
@@ -87,10 +81,8 @@ export default function Catalogue() {
                   <div className="article-info">
                     <strong>{articleName(a, lang)}</strong>
                     <small className="muted">{a.reference}</small>
-                    <div className="article-qty">
-                      <span><b>{a.total}</b> {t.inStock}{a.stock.bad > 0 && <WarnSign title={t.bad} />}</span>
-                      <StateCounts stock={a.stock} compact />
-                    </div>
+                    <QtyLine a={a} t={t} />
+                    <StateCounts stock={a.stock} compact />
                   </div>
                 </div>
               )
@@ -103,14 +95,20 @@ export default function Catalogue() {
         <Link to="/demandes/nouvelle" className="floating-cart"><StepsIcon /> {t.selection} ({selection.length}) · {t.create} →</Link>
       )}
 
-      {open && <ArticleModal a={open} lang={lang} t={t} onClose={() => setOpen(null)} />}
+      {open && <ArticleModal a={open} stock={data} lang={lang} t={t} onClose={() => setOpen(null)} />}
     </div>
   )
 }
 
-function ArticleModal({ a, lang, t, onClose }) {
+function ArticleModal({ a, stock, lang, t, onClose }) {
   const selection = useCart()
   const [qty, setQty] = useState(1)
+  const [added, setAdded] = useState(null)
+  function add(unitId, n) {
+    const res = addToCart(stock, a, unitId, n)
+    if (res.suggest.length || res.auto.length) setAdded(res)
+    else if (!unitId) onClose()
+  }
   const isChosen = (u) => selection.some((l) => l.unit_id === u.id)
   return (
     <Modal title={articleName(a, lang)} onClose={onClose} wide>
@@ -118,10 +116,8 @@ function ArticleModal({ a, lang, t, onClose }) {
         <Gallery photos={a.photos} />
         <div>
           <p className="muted">{a.reference} · {catLabel(a.category, lang)} / {a.subcategory}</p>
-          <div className="article-qty big">
-            <span className="big-qty"><b>{a.total}</b> {t.inStock}{a.stock.bad > 0 && <WarnSign title={t.bad} />}</span>
-            <StateCounts stock={a.stock} />
-          </div>
+          <QtyLine a={a} t={t} big />
+          <StateCounts stock={a.stock} />
           <Dimensions a={a} t={t} />
           {a.comment && <p className="note">💬 {a.comment}</p>}
           {a.conditioning && <p className="note">📦 {a.conditioning}</p>}
@@ -138,7 +134,7 @@ function ArticleModal({ a, lang, t, onClose }) {
                     <div className="grow"><strong>{unitCode(a, u)}</strong> <StateDot state={u.state} />{!u.in_stock && <span className="muted"> · {t.out}</span>}{u.comment && <div className="muted small">{u.comment}</div>}</div>
                     {u.in_stock && u.state !== 'hs' && (isChosen(u)
                       ? <button className="btn small ghost" onClick={() => cart.remove(a.id, u.id)}>✓ {t.chosen}</button>
-                      : <button className="btn small" onClick={() => cart.add(a.id, u.id, 1)}>{t.choose}</button>)}
+                      : <button className="btn small" onClick={() => add(u.id, 1)}>{t.choose}</button>)}
                   </div>
                 ))}
               </div>
@@ -147,8 +143,9 @@ function ArticleModal({ a, lang, t, onClose }) {
           ) : null}
           <div className="add-row">
             <label>{t.qty} <input type="number" min="1" value={qty} onChange={(e) => setQty(Math.max(1, +e.target.value || 1))} /></label>
-            <button className="btn primary" onClick={() => { cart.add(a.id, null, qty); onClose() }}>{t.add}</button>
+            <button className="btn primary" onClick={() => add(null, qty)}>{t.add}</button>
           </div>
+          {added && <LinkedBox added={added} onDone={onClose} />}
         </div>
       </div>
     </Modal>
@@ -164,4 +161,45 @@ export function Dimensions({ a, t }) {
   if (n(a.weight_kg)) items.push(`${t.weight} ${n(a.weight_kg)} kg`)
   if (!items.length) return null
   return <div className="dims" title={t.dims}>📐 {items.map((x) => <span key={x}>{x}</span>)}</div>
+}
+
+// Quantité en stock ; s'il y a du Mauvais : panneau ⚠ suivi du nombre de Mauvais
+function QtyLine({ a, t, big }) {
+  return (
+    <div className={'article-qty' + (big ? ' big' : '')}>
+      <span className={big ? 'big-qty' : ''}><b>{a.total}</b> {t.inStock}</span>
+      {a.stock.bad > 0 && (
+        <span className="bad-flag"><WarnSign title={t.bad} /><span className="state-pill bad">Mv {a.stock.bad}</span></span>
+      )}
+    </div>
+  )
+}
+
+// Après un ajout : articles ajoutés automatiquement et suggestions
+export function LinkedBox({ added, onDone }) {
+  const selection = useCart()
+  const inCart = (id) => selection.some((l) => l.article_id === id)
+  return (
+    <div className="linked-box">
+      <strong>✓ Ajouté à ta sélection</strong>
+      {added.auto.length > 0 && (
+        <p className="small">Ajouté automatiquement avec : {added.auto.map((x) => `${articleName(x.article)} (${x.qty})`).join(', ')}</p>
+      )}
+      {added.suggest.length > 0 && (
+        <>
+          <p className="small muted">Souvent pris avec :</p>
+          {added.suggest.map((x) => (
+            <div key={x.article.id} className="linked-row">
+              <Thumb photos={x.article.photos} size={36} />
+              <span className="grow">{articleName(x.article)}</span>
+              {inCart(x.article.id)
+                ? <span className="tag ok">✓</span>
+                : <button className="btn small" onClick={() => cart.add(x.article.id, null, x.qty)}>+ {x.qty}</button>}
+            </div>
+          ))}
+        </>
+      )}
+      {onDone && <button className="btn small ghost" onClick={onDone}>Continuer</button>}
+    </div>
+  )
 }

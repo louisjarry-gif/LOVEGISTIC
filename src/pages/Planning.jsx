@@ -4,10 +4,14 @@ import FullCalendar from '@fullcalendar/react'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import timeGridPlugin from '@fullcalendar/timegrid'
 import listPlugin from '@fullcalendar/list'
+import multiMonthPlugin from '@fullcalendar/multimonth'
+import enLocale from '@fullcalendar/core/locales/en-gb'
+import ptLocale from '@fullcalendar/core/locales/pt'
+import { useLang, t } from '../lib/i18n.jsx'
 import frLocale from '@fullcalendar/core/locales/fr'
 import { loadRequests, loadSites } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
-import { STATUS } from '../lib/format'
+import { STATUS, statusInfo } from '../lib/format'
 import { Loading, ErrorBox } from '../components/ui.jsx'
 
 export default function Planning() {
@@ -20,6 +24,7 @@ export default function Planning() {
   const [site, setSite] = useState('')
   const [showPast, setShowPast] = useState(true)
   const mobile = window.innerWidth < 760
+  const { lang } = useLang()
 
   const events = useMemo(() => {
     if (!data) return []
@@ -30,9 +35,13 @@ export default function Planning() {
       if (status && r.status !== status) continue
       if (!showPast && r.status === 'terminee') continue
       if (site && r.delivery_site_id !== site && r.pickup_site_id !== site) continue
-      const color = STATUS[r.status]?.color
+      const color = statusInfo(r.status, r.kind).color
+      if (r.kind === 'depot') {
+        if (r.delivery_at) ev.push({ id: r.id + '-in', title: `📥 #${r.number} ${r.title} · ${t("dépôt Keemia")}`, start: r.delivery_at, backgroundColor: color, borderColor: color, extendedProps: { id: r.id } })
+        continue
+      }
       if (r.period_mode === 'periode' && r.delivery_at && r.pickup_at && r.has_delivery && r.has_pickup) {
-        ev.push({ id: r.id + '-p', title: `#${r.number} ${r.title} · réservé`, start: r.delivery_at, end: r.pickup_at, allDay: false, display: 'block', backgroundColor: color + '33', borderColor: color, textColor: '#111', extendedProps: { id: r.id } })
+        ev.push({ id: r.id + '-p', title: `#${r.number} ${r.title} · ${t("réservé")}`, start: r.delivery_at, end: r.pickup_at, allDay: false, display: 'block', backgroundColor: color + '33', borderColor: color, textColor: '#111', extendedProps: { id: r.id } })
       }
       if (r.has_delivery && r.delivery_at) ev.push({ id: r.id + '-d', title: `🚚 #${r.number} ${r.title}${siteName(r.delivery_site_id) ? ' · ' + siteName(r.delivery_site_id) : ''}`, start: r.delivery_at, backgroundColor: color, borderColor: color, extendedProps: { id: r.id } })
       if (r.has_pickup && r.pickup_at) ev.push({ id: r.id + '-r', title: `📦 #${r.number} ${r.title}${siteName(r.pickup_site_id) ? ' · ' + siteName(r.pickup_site_id) : ''}`, start: r.pickup_at, backgroundColor: color, borderColor: color, extendedProps: { id: r.id } })
@@ -56,18 +65,21 @@ export default function Planning() {
       </div>
       <div className="legend">
         {Object.entries(STATUS).filter(([k]) => k !== 'annulee').map(([k, v]) => <span key={k}><i style={{ background: v.color }} />{v.label}</span>)}
-        <span>🚚 livraison · 📦 récupération · bande claire = période réservée</span>
+        <span>🚚 livraison · 📦 récupération · 📥 livraison au dépôt · bande claire = période réservée</span>
       </div>
       <ErrorBox error={error} />
       {!data ? <Loading /> : (
-        <div className="card calendar">
+        <div className="card calendar" data-no-translate>
           <FullCalendar
-            plugins={[dayGridPlugin, timeGridPlugin, listPlugin]}
-            locale={frLocale}
+            plugins={[dayGridPlugin, timeGridPlugin, listPlugin, multiMonthPlugin]}
+            locale={lang === 'en' ? enLocale : lang === 'pt' ? ptLocale : frLocale}
             timeZone="Europe/Paris"
-            initialView={mobile ? 'listMonth' : 'dayGridMonth'}
-            headerToolbar={mobile ? { left: 'prev,next', center: 'title', right: 'listMonth,dayGridMonth' } : { left: 'prev,next today', center: 'title', right: 'dayGridMonth,timeGridWeek,listMonth' }}
-            buttonText={{ listMonth: 'Liste' }}
+            initialView={mobile ? 'listThreeMonths' : 'threeMonths'}
+            views={{
+              threeMonths: { type: 'multiMonth', duration: { months: 3 }, multiMonthMaxColumns: 1, buttonText: lang === 'en' ? '3 months' : '3 mois' },
+              listThreeMonths: { type: 'list', duration: { months: 3 }, buttonText: lang === 'en' ? 'List' : lang === 'pt' ? 'Lista' : 'Liste' },
+            }}
+            headerToolbar={mobile ? { left: 'prev,next', center: 'title', right: 'listThreeMonths,dayGridMonth' } : { left: 'prev,next today', center: 'title', right: 'threeMonths,dayGridMonth,timeGridWeek,listThreeMonths' }}
             height="auto"
             dayMaxEvents={4}
             events={events}

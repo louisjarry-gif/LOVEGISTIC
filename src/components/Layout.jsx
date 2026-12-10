@@ -4,10 +4,11 @@ import { useAuth } from '../lib/auth.jsx'
 import { supabase } from '../lib/supabase'
 import { useCart } from '../lib/cart'
 import Logo from './Logo.jsx'
-import { StepsIcon } from './Icons.jsx'
+import { StepsIcon, TruckIcon } from './Icons.jsx'
+import LangSwitch from './LangSwitch.jsx'
 
 export default function Layout({ children }) {
-  const { profile, isStaff, isAdmin, signOut } = useAuth()
+  const { profile, isStaff, isAdmin, isRegisseur, signOut } = useAuth()
   const cart = useCart()
   const [unread, setUnread] = useState(0)
 
@@ -24,12 +25,15 @@ export default function Layout({ children }) {
     return () => { alive = false; supabase.removeChannel(ch); clearInterval(t); window.removeEventListener('notifications-changed', refresh) }
   }, [profile.id])
 
-  const tabs = [
+  const tabs = isRegisseur ? [
+    { to: '/missions', label: 'Mes livraisons', icon: <TruckIcon size={18} /> },
+  ] : [
     { to: '/superbock', label: 'SuperBock', icon: '🍺' },
     { to: '/demandes', label: 'Demandes', icon: <StepsIcon size={14} />, wide: true },
     { to: '/sites', label: 'Sites', icon: '📍' },
     isStaff && { to: '/stock', label: 'Stock', icon: '📦' },
     { to: '/planning', label: 'Planning', icon: '📅' },
+    { to: '/devis', label: 'Devis', icon: '💶' },
     isStaff && { to: '/keemia', label: 'Keemia', icon: '🚚' },
     isAdmin && { to: '/admin', label: 'Admin', icon: '⚙️' },
   ].filter(Boolean)
@@ -42,9 +46,12 @@ export default function Layout({ children }) {
           {tabs.map((t) => <NavLink key={t.to} to={t.to}>{t.wide && <span className="tab-steps">{t.icon}</span>}{t.label}</NavLink>)}
         </nav>
         <div className="top-actions">
-          <Link to="/demandes/nouvelle" className="icon-btn sel-btn" title="Ma sélection : créer une demande">
-            <StepsIcon size={17} />{cart.length > 0 && <span className="badge">{cart.length}</span>}
-          </Link>
+          <span className="desktop-only"><LangSwitch compact /></span>
+          {!isRegisseur && (
+            <Link to="/demandes/nouvelle" className="icon-btn sel-btn" title="Ma sélection : créer une demande">
+              <StepsIcon size={17} />{cart.length > 0 && <span className="badge">{cart.length}</span>}
+            </Link>
+          )}
           <Link to="/notifications" className="icon-btn" title="Notifications">
             🔔{unread > 0 && <span className="badge">{unread}</span>}
           </Link>

@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { supabase, humanError } from '../lib/supabase'
-import Logo from '../components/Logo.jsx'
-import { BarScene, StringLights, Bubbles } from '../components/Decor.jsx'
 import { ErrorBox, Field } from '../components/ui.jsx'
+import LangSwitch from '../components/LangSwitch.jsx'
 
+// Accueil : visuel Super Bock ; « Login » fait pivoter le logo, les identifiants sont au dos
 export default function Login() {
+  const [flipped, setFlipped] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [mode, setMode] = useState('login')
@@ -27,26 +28,36 @@ export default function Login() {
   }
 
   return (
-    <div className="login-page">
-      <StringLights />
-      <Bubbles />
-      <BarScene className="login-bar" />
-      <div className="login-card">
-        <Logo big />
-        <p className="muted">Accès sur invitation uniquement.</p>
-        <form onSubmit={submit} className="form">
-          <ErrorBox error={error} />
-          {info && <div className="info-box">{info}</div>}
-          <Field label="Email"><input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></Field>
-          {mode === 'login' && (
-            <Field label="Mot de passe"><input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></Field>
-          )}
-          <button className="btn primary block" disabled={busy}>{mode === 'login' ? 'Se connecter' : 'Recevoir le lien'}</button>
-          <button type="button" className="link" onClick={() => setMode(mode === 'login' ? 'reset' : 'login')}>
-            {mode === 'login' ? 'Mot de passe oublié ?' : 'Retour à la connexion'}
-          </button>
-        </form>
+    <div className="welcome">
+      <div className="welcome-bg" />
+      <div className="login-lang"><LangSwitch /></div>
+      <div className={'flip' + (flipped ? ' flipped' : '')}>
+        <div className="flip-inner">
+          <div className="flip-front">
+            <img src="/logo-superbock.png" alt="Super Bock" className="flip-logo" />
+          </div>
+          <div className="flip-back">
+            <form onSubmit={submit} className="form login-form">
+              <p className="login-title">Stock événementiel · Keemia</p>
+              <ErrorBox error={error} />
+              {info && <div className="info-box">{info}</div>}
+              <Field label="Email"><input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required tabIndex={flipped ? 0 : -1} /></Field>
+              {mode === 'login' && (
+                <Field label="Mot de passe"><input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required tabIndex={flipped ? 0 : -1} /></Field>
+              )}
+              <button className="btn primary block" disabled={busy} tabIndex={flipped ? 0 : -1}>{mode === 'login' ? 'Se connecter' : 'Recevoir le lien'}</button>
+              <div className="login-links">
+                <button type="button" className="link" onClick={() => setMode(mode === 'login' ? 'reset' : 'login')} tabIndex={flipped ? 0 : -1}>
+                  {mode === 'login' ? 'Mot de passe oublié ?' : 'Retour à la connexion'}
+                </button>
+                <button type="button" className="link muted" onClick={() => setFlipped(false)} tabIndex={flipped ? 0 : -1}>↺</button>
+              </div>
+            </form>
+          </div>
+        </div>
       </div>
+      {!flipped && <button className="login-btn" onClick={() => setFlipped(true)}>Login</button>}
+      <p className="welcome-note">Accès sur invitation uniquement.</p>
     </div>
   )
 }

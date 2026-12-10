@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { STATUS, STATES } from '../lib/format'
+import { STATES, statusInfo } from '../lib/format'
 
 export function Modal({ title, onClose, children, wide }) {
   useEffect(() => {
@@ -21,8 +21,8 @@ export function Modal({ title, onClose, children, wide }) {
   )
 }
 
-export function StatusBadge({ status }) {
-  const s = STATUS[status] || { label: status, color: '#999' }
+export function StatusBadge({ status, kind }) {
+  const s = statusInfo(status, kind)
   return <span className="status" style={{ background: s.color }}>{s.label}</span>
 }
 

@@ -15,14 +15,31 @@ import Keemia from './pages/Keemia.jsx'
 import Admin from './pages/Admin.jsx'
 import Profile from './pages/Profile.jsx'
 import Notifications from './pages/Notifications.jsx'
+import InboundEdit from './pages/InboundEdit.jsx'
+import Quotes from './pages/Quotes.jsx'
+import QuoteEdit from './pages/QuoteEdit.jsx'
+import Missions from './pages/Missions.jsx'
 
 export default function App() {
-  const { session, profile, recovery, isStaff, isAdmin } = useAuth()
+  const { session, profile, recovery, isStaff, isAdmin, isRegisseur } = useAuth()
   if (session === undefined) return <div className="center-page"><div className="spinner" /></div>
   if (recovery && session) return <SetPassword />
   if (!session) return <Login />
   if (!profile) return <div className="center-page"><div className="spinner" /></div>
   if (!profile.active) return <div className="center-page"><div className="card">Ton compte est désactivé. Contacte l'administrateur.</div></div>
+
+  if (isRegisseur) return (
+    <Layout>
+      <Routes>
+        <Route path="/" element={<Navigate to="/missions" replace />} />
+        <Route path="/missions" element={<Missions />} />
+        <Route path="/demandes/:id" element={<RequestDetail />} />
+        <Route path="/profil" element={<Profile />} />
+        <Route path="/notifications" element={<Notifications />} />
+        <Route path="*" element={<Navigate to="/missions" replace />} />
+      </Routes>
+    </Layout>
+  )
 
   return (
     <Layout>
@@ -33,6 +50,10 @@ export default function App() {
         <Route path="/demandes/nouvelle" element={<RequestEdit />} />
         <Route path="/demandes/:id" element={<RequestDetail />} />
         <Route path="/demandes/:id/modifier" element={<RequestEdit />} />
+        <Route path="/depot/nouvelle" element={<InboundEdit />} />
+        <Route path="/depot/:id/modifier" element={<InboundEdit />} />
+        <Route path="/devis" element={<Quotes />} />
+        <Route path="/devis/:id" element={<QuoteEdit />} />
         <Route path="/sites" element={<Sites />} />
         <Route path="/planning" element={<Planning />} />
         <Route path="/profil" element={<Profile />} />

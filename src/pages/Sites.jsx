@@ -6,6 +6,7 @@ import { useAuth } from '../lib/auth.jsx'
 import { normalize } from '../lib/format'
 import { Loading, ErrorBox, Empty, Modal } from '../components/ui.jsx'
 import SiteForm from '../components/SiteForm.jsx'
+import { t, confirmT } from '../lib/i18n.jsx'
 
 export default function Sites() {
   const { isStaff } = useAuth()
@@ -23,9 +24,9 @@ export default function Sites() {
     reload()
   }
   async function remove(s) {
-    if (!window.confirm(`Supprimer le site « ${s.name} » ?`)) return
+    if (!confirmT('Supprimer le site « {name} » ?', { name: s.name })) return
     const { error } = await supabase.from('sites').delete().eq('id', s.id)
-    if (error) alert('Impossible de supprimer : ce site est utilisé dans des demandes.')
+    if (error) alert(t('Impossible de supprimer : ce site est utilisé dans des demandes.'))
     reload()
   }
 

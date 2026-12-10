@@ -3,15 +3,19 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import './index.css'
 import App from './App.jsx'
+import { supabase } from './lib/supabase'
 import { AuthProvider } from './lib/auth.jsx'
 import { configured } from './lib/supabase'
+import { LangProvider } from './lib/i18n.jsx'
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     {configured ? (
       <BrowserRouter>
         <AuthProvider>
-          <App />
+          <LangProvider onChange={saveLang}>
+            <App />
+          </LangProvider>
         </AuthProvider>
       </BrowserRouter>
     ) : (
@@ -19,3 +23,11 @@ createRoot(document.getElementById('root')).render(
     )}
   </StrictMode>,
 )
+
+// Mémorise la langue choisie sur le profil (pour les prochaines connexions)
+function saveLang(lang) {
+  supabase.auth.getSession().then(({ data }) => {
+    const uid = data.session?.user?.id
+    if (uid) supabase.from('profiles').update({ lang }).eq('id', uid).then(() => {})
+  })
+}

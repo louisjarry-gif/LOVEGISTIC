@@ -63,14 +63,29 @@ export function StepsIcon({ size = 18 }) {
 }
 
 // Suivi visuel d'une demande en 3 étapes
-const STEP_LEVEL = { reservation: 0, en_demande: 1, en_preparation: 1.5, preparee: 2, livree: 3, recuperee: 3, terminee: 3, annulee: -1 }
-export function RequestSteps({ status, hasDelivery = true }) {
+const STEP_LEVEL = { reservation: 0, en_demande: 1, en_preparation: 1.5, preparee: 2, en_livraison: 2.5, livree: 3, recuperee: 3, terminee: 3, annulee: -1 }
+export function RequestSteps({ status, hasDelivery = true, kind }) {
   if (status === 'annulee') return null
+  if (kind === 'depot') {
+    const done = status === 'terminee'
+    const steps = [
+      { Icon: ClipboardIcon, label: 'Annoncée', done: true },
+      { Icon: TruckIcon, label: 'En cours de livraison', done, current: !done },
+      { Icon: ParcelIcon, label: 'Réceptionnée', done },
+    ]
+    return (
+      <ol className="req-steps">
+        {steps.map(({ Icon, label, done: d, current }, i) => (
+          <li key={i} className={d ? 'done' : current ? 'current' : ''}><span className="req-step-icon"><Icon size={18} /></span><small>{label}</small></li>
+        ))}
+      </ol>
+    )
+  }
   const lvl = STEP_LEVEL[status] ?? 0
   const steps = [
     { Icon: ClipboardIcon, label: lvl === 0 ? 'Pré-réservation' : 'Demandée', done: lvl >= 1, current: lvl < 1 },
     { Icon: ParcelIcon, label: lvl === 1.5 ? 'En préparation' : 'Préparée', done: lvl >= 2, current: lvl === 1 || lvl === 1.5 },
-    { Icon: TruckIcon, label: 'Livrée', done: lvl >= 3, current: lvl === 2 },
+    { Icon: TruckIcon, label: lvl === 2.5 ? 'En cours de livraison' : 'Livrée', done: lvl >= 3, current: lvl === 2 || lvl === 2.5 },
   ]
   if (!hasDelivery) steps.pop()
   return (

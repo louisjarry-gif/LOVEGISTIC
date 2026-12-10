@@ -926,6 +926,834 @@ revoke execute on function public.revert_return(uuid) from public, anon, authent
 revoke execute on function public.revert_preparation(uuid) from public, anon, authenticated;
 grant execute on function public.step_back_request(uuid) to authenticated;
 grant execute on function public.delete_request(uuid) to authenticated;
+
+-- =====================================================================
+-- Bloc de modifications n°2 + devis (Louis, 10/12/2026)
+-- À exécuter une fois dans Supabase > SQL Editor. Peut être relancé sans risque.
+-- =====================================================================
+
+-- ---------- Rôles : ajout du régisseur, langue préférée ----------
+alter table public.profiles drop constraint if exists profiles_role_check;
+alter table public.profiles add constraint profiles_role_check check (role in ('admin','client','logistique','regisseur'));
+alter table public.profiles add column if not exists lang text not null default 'fr';
+
+create or replace function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.profiles (id, email, first_name, last_name, role)
+  values (
+    new.id, new.email,
+    coalesce(new.raw_app_meta_data->>'first_name', ''),
+    coalesce(new.raw_app_meta_data->>'last_name', ''),
+    case
+      when lower(new.email) = 'louisjarry.pro@gmail.com' then 'admin'
+      when new.raw_app_meta_data->>'role' in ('admin','client','logistique','regisseur') then new.raw_app_meta_data->>'role'
+      else 'client'
+    end
+  )
+  on conflict (id) do nothing;
+  return new;
+end $$;
+
+-- ---------- Demandes : type (événement / livraison au dépôt) et nouveau statut ----------
+alter table public.requests add column if not exists kind text not null default 'evenement';
+alter table public.requests drop constraint if exists requests_kind_check;
+alter table public.requests add constraint requests_kind_check check (kind in ('evenement','depot'));
+alter table public.requests drop constraint if exists requests_status_check;
+alter table public.requests add constraint requests_status_check check (status in
+  ('reservation','en_demande','en_preparation','preparee','en_livraison','livree','recuperee','terminee','annulee'));
+alter table public.request_lines add column if not exists received jsonb;
+
+-- ---------- Véhicules (gérés dans l'Admin) ----------
+create table if not exists public.vehicles (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  plate text not null default '',
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- ---------- Attribution de la livraison (interne Keemia : jamais visible du client) ----------
+create table if not exists public.request_assignments (
+  request_id uuid primary key references public.requests(id) on delete cascade,
+  regisseur_id uuid not null references public.profiles(id),
+  vehicle_id uuid references public.vehicles(id),
+  vehicle_label text not null default '',
+  assigned_by uuid references public.profiles(id) default auth.uid(),
+  assigned_at timestamptz not null default now(),
+  delivered_at timestamptz,
+  signature_url text,
+  signer_name text default '',
+  photos jsonb not null default '[]'::jsonb,
+  delivery_note text default ''
+);
+
+-- ---------- Articles proposés par le client (à valider par la logistique) ----------
+alter table public.articles add column if not exists pending boolean not null default false;
+alter table public.articles add column if not exists proposed_by uuid references public.profiles(id);
+
+-- ---------- Articles associés ----------
+create table if not exists public.article_links (
+  article_id uuid not null references public.articles(id) on delete cascade,
+  linked_id uuid not null references public.articles(id) on delete cascade,
+  mode text not null default 'suggestion' check (mode in ('suggestion','auto')),
+  qty_ratio numeric not null default 1 check (qty_ratio > 0),
+  primary key (article_id, linked_id),
+  check (article_id <> linked_id)
+);
+
+-- ---------- Devis ----------
+create table if not exists public.quote_rates (
+  id uuid primary key default gen_random_uuid(),
+  category text not null check (category in ('gestion','transport','rh','autre')),
+  subcategory text not null default '',
+  label text not null,
+  unit text not null default 'forfait',
+  price numeric not null default 0,
+  active boolean not null default true,
+  position integer not null default 0
+);
+
+create table if not exists public.quotes (
+  id uuid primary key default gen_random_uuid(),
+  request_id uuid not null references public.requests(id) on delete cascade,
+  version integer not null default 1,
+  status text not null default 'brouillon' check (status in ('brouillon','a_valider_sb','validee','refusee','remplacee')),
+  replaces uuid references public.quotes(id) on delete set null,
+  notes text default '',
+  vat_rate numeric not null default 20,
+  total_ht numeric not null default 0,
+  created_by uuid references public.profiles(id) default auth.uid(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  keemia_validated_by uuid references public.profiles(id),
+  keemia_validated_at timestamptz,
+  sb_validated_by uuid references public.profiles(id),
+  sb_validated_at timestamptz,
+  sb_comment text default ''
+);
+
+create table if not exists public.quote_lines (
+  id uuid primary key default gen_random_uuid(),
+  quote_id uuid not null references public.quotes(id) on delete cascade,
+  category text not null check (category in ('gestion','transport','rh','autre')),
+  subcategory text not null default '',
+  label text not null,
+  unit text not null default 'forfait',
+  qty numeric not null default 1,
+  unit_price numeric not null default 0,
+  position integer not null default 0
+);
+
+-- Le régisseur ne voit que les demandes qui lui sont attribuées (en cours, ou livrées depuis moins de 24 h)
+create or replace function public.regisseur_sees(p_request uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.request_assignments a join public.requests r on r.id = a.request_id
+    where a.request_id = p_request and a.regisseur_id = auth.uid()
+      and (r.status = 'en_livraison' or (r.status = 'livree' and a.delivered_at > now() - interval '24 hours'))
+  )
+$$;
+
+create or replace function public.check_availability(
+  p_lines jsonb,            -- [{article_id, unit_id, qty_delivery}]
+  p_delivery_at timestamptz,
+  p_pickup_at timestamptz,
+  p_has_pickup boolean,
+  p_exclude uuid default null
+) returns table (
+  article_id uuid, unit_id uuid, requested integer, available integer, conflicts jsonb
+) language plpgsql stable security definer set search_path = public as $$
+declare
+  w tstzrange := tstzrange(coalesce(p_delivery_at, now()),
+                           case when p_has_pickup and p_pickup_at is not null then p_pickup_at else 'infinity'::timestamptz end, '[]');
+begin
+  return query
+  with wanted as (
+    select (l->>'article_id')::uuid as a_id,
+           nullif(l->>'unit_id','')::uuid as u_id,
+           coalesce((l->>'qty_delivery')::int, 0) as q
+    from jsonb_array_elements(p_lines) l
+  ),
+  wanted_art as (
+    select a_id, sum(q)::int as q from wanted where q > 0
+      and not exists (select 1 from public.articles pa where pa.id = a_id and pa.pending) group by a_id
+  ),
+  others as (
+    select r.id, r.number, r.title, r.status, r.created_by, rl.article_id as a_id, rl.unit_id as u_id, rl.qty_delivery as q
+    from public.requests r join public.request_lines rl on rl.request_id = r.id
+    where r.status in ('reservation','en_demande','en_preparation')
+      and r.has_delivery and r.kind = 'evenement'
+      and (p_exclude is null or r.id <> p_exclude)
+      and public.req_window(r) && w
+      and rl.qty_delivery > 0
+  ),
+  art as (
+    select wa.a_id, wa.q,
+      (select (s.good + s.medium + s.bad) from public.article_stock s where s.article_id = wa.a_id)::int as phys,
+      coalesce((select sum(o.q) from others o where o.a_id = wa.a_id), 0)::int as booked
+    from wanted_art wa
+  )
+  select art.a_id, null::uuid, art.q, greatest(art.phys - art.booked, 0),
+    coalesce((select jsonb_agg(distinct jsonb_build_object(
+        'request_id', o.id, 'number', o.number, 'title', o.title, 'status', o.status,
+        'creator', trim(coalesce(p.first_name,'') || ' ' || coalesce(p.last_name,'')), 'creator_email', p.email, 'qty', o.q))
+      from others o left join public.profiles p on p.id = o.created_by where o.a_id = art.a_id), '[]'::jsonb)
+  from art where art.q > art.phys - art.booked
+  union all
+  -- unités précises demandées déjà prises ou indisponibles
+  select w2.a_id, w2.u_id, 1, 0,
+    coalesce((select jsonb_agg(jsonb_build_object(
+        'request_id', o.id, 'number', o.number, 'title', o.title, 'status', o.status,
+        'creator', trim(coalesce(p.first_name,'') || ' ' || coalesce(p.last_name,'')), 'creator_email', p.email, 'qty', 1))
+      from others o left join public.profiles p on p.id = o.created_by where o.u_id = w2.u_id), '[]'::jsonb)
+  from wanted w2 join public.article_units u on u.id = w2.u_id
+  where w2.u_id is not null and w2.q > 0 and (
+    not u.in_stock or u.state = 'hs' or not u.active
+    or exists (select 1 from others o where o.u_id = w2.u_id)
+  );
+end $$;
+
+create or replace function public.save_request(p_id uuid, p_header jsonb, p_lines jsonb, p_submit boolean)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare
+  r public.requests;
+  v_id uuid := p_id;
+  v_old_lines jsonb;
+  v_diff jsonb;
+  v_conf int;
+  v_role text := public.my_role();
+  v_new_status text;
+  v_was_ack boolean := false;
+  v_old_header jsonb;
+  v_link text;
+begin
+  if v_role is null then raise exception 'Non autorisé'; end if;
+  if jsonb_array_length(coalesce(p_lines,'[]'::jsonb)) = 0 then
+    raise exception 'La demande doit contenir au moins un article';
+  end if;
+
+  if p_id is null then
+    insert into public.requests(title, status, created_by) values (p_header->>'title', 'reservation', auth.uid())
+    returning id into v_id;
+    v_new_status := case when p_submit then 'en_demande' else 'reservation' end;
+  else
+    select * into r from public.requests where id = p_id for update;
+    if not found then raise exception 'Demande introuvable'; end if;
+    if r.status in ('en_livraison','livree','recuperee','terminee','annulee') or r.kind <> 'evenement' then
+      raise exception 'Cette demande ne peut plus être modifiée (statut : %)', r.status;
+    end if;
+    select coalesce(jsonb_agg(jsonb_build_object('article_id', article_id, 'unit_id', unit_id,
+      'qty_delivery', qty_delivery, 'qty_pickup', qty_pickup)), '[]'::jsonb)
+      into v_old_lines from public.request_lines where request_id = p_id;
+    v_old_header := jsonb_build_object('delivery_at', r.delivery_at, 'pickup_at', r.pickup_at,
+      'delivery_site_id', r.delivery_site_id, 'pickup_site_id', r.pickup_site_id,
+      'has_delivery', r.has_delivery, 'has_pickup', r.has_pickup,
+      'delivery_installation', r.delivery_installation, 'pickup_uninstallation', r.pickup_uninstallation);
+    v_was_ack := r.status in ('en_preparation','preparee');
+    if r.status = 'preparee' then
+      perform public.revert_preparation(p_id);
+    end if;
+    v_new_status := case
+      when r.status = 'reservation' and not p_submit then 'reservation'
+      else 'en_demande' end;
+  end if;
+
+  -- Vérification de disponibilité (blocage en cas de conflit)
+  select count(*) into v_conf from public.check_availability(
+    p_lines, (p_header->>'delivery_at')::timestamptz, (p_header->>'pickup_at')::timestamptz,
+    coalesce((p_header->>'has_pickup')::boolean, true), v_id)
+  where coalesce((p_header->>'has_delivery')::boolean, true);
+  if v_conf > 0 then
+    raise exception 'CONFLIT_STOCK';
+  end if;
+
+  update public.requests set
+    title = coalesce(p_header->>'title', title),
+    status = v_new_status,
+    period_mode = coalesce(p_header->>'period_mode', 'periode'),
+    has_delivery = coalesce((p_header->>'has_delivery')::boolean, true),
+    has_pickup = coalesce((p_header->>'has_pickup')::boolean, true),
+    delivery_site_id = nullif(p_header->>'delivery_site_id','')::uuid,
+    delivery_at = (p_header->>'delivery_at')::timestamptz,
+    delivery_installation = coalesce((p_header->>'delivery_installation')::boolean, false),
+    delivery_comment = coalesce(p_header->>'delivery_comment',''),
+    pickup_site_id = nullif(p_header->>'pickup_site_id','')::uuid,
+    pickup_at = (p_header->>'pickup_at')::timestamptz,
+    pickup_uninstallation = coalesce((p_header->>'pickup_uninstallation')::boolean, false),
+    pickup_comment = coalesce(p_header->>'pickup_comment',''),
+    comments = coalesce(p_header->>'comments',''),
+    modified_since_ack = case when v_was_ack then true else modified_since_ack end,
+    updated_at = now()
+  where id = v_id;
+
+  delete from public.request_lines where request_id = v_id;
+  insert into public.request_lines(request_id, article_id, unit_id, qty_delivery, qty_pickup, comment, position)
+  select v_id, (l->>'article_id')::uuid, nullif(l->>'unit_id','')::uuid,
+    coalesce((l->>'qty_delivery')::int,0), coalesce((l->>'qty_pickup')::int,0), coalesce(l->>'comment',''), ord::int
+  from jsonb_array_elements(p_lines) with ordinality as t(l, ord);
+
+  v_link := '/demandes/' || v_id;
+  if p_id is null then
+    insert into public.request_events(request_id, kind, message)
+      values (v_id, 'creation', case when p_submit then 'Demande créée et envoyée' else 'Pré-réservation créée' end);
+    if p_submit then
+      perform public.notify_role(array['logistique','admin'], 'Nouvelle demande',
+        (select '#' || number || ' ' || title from public.requests where id = v_id), v_link, auth.uid());
+    end if;
+  else
+    v_diff := public.lines_diff(v_old_lines, p_lines);
+    update public.requests set last_change = jsonb_build_object(
+        'at', now(), 'by', auth.uid(), 'lines', v_diff, 'old_header', v_old_header, 'previous_status', r.status)
+      where id = v_id;
+    insert into public.request_events(request_id, kind, message, data)
+      values (v_id, 'modification',
+        case when v_was_ack then 'Demande modifiée : elle repasse en « en demande »'
+             when r.status = 'reservation' and p_submit then 'Pré-réservation envoyée à Keemia'
+             else 'Demande modifiée' end,
+        jsonb_build_object('lines', v_diff, 'old_header', v_old_header, 'previous_status', r.status));
+    if v_new_status = 'en_demande' then
+      perform public.notify_role(array['logistique','admin'],
+        case when r.status = 'reservation' then 'Nouvelle demande' else 'Demande modifiée' end,
+        (select '#' || number || ' ' || title from public.requests where id = v_id), v_link, auth.uid());
+    end if;
+  end if;
+  return v_id;
+end $$;
+
+create or replace function public.set_request_status(p_id uuid, p_status text, p_message text default '')
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.requests; v_label text; v_link text;
+begin
+  select * into r from public.requests where id = p_id for update;
+  if not found then raise exception 'Demande introuvable'; end if;
+  if p_status = 'annulee' then
+    if r.status in ('livree','recuperee','terminee') then raise exception 'Trop tard pour annuler'; end if;
+    if r.kind = 'depot' and not public.is_staff() and r.created_by <> auth.uid() and public.my_role() <> 'client' then raise exception 'Non autorisé'; end if;
+    if not (public.is_staff() or r.created_by = auth.uid() or public.my_role() = 'client') then raise exception 'Non autorisé'; end if;
+    if r.status in ('preparee','en_livraison') then perform public.revert_preparation(p_id); end if;
+  elsif not public.is_staff() then
+    raise exception 'Réservé à la logistique';
+  elsif not (
+    (r.status = 'en_demande' and p_status = 'en_preparation') or
+    (r.status = 'en_livraison' and p_status = 'livree' and r.kind = 'evenement') or
+    (r.status = 'livree' and p_status = 'recuperee' and r.has_pickup) or
+    (r.status = 'livree' and p_status = 'terminee' and not r.has_pickup) or
+    (r.status = 'en_preparation' and p_status = 'recuperee' and not r.has_delivery)
+  ) then
+    raise exception 'Changement de statut impossible (% vers %)', r.status, p_status;
+  end if;
+
+  update public.requests set status = p_status, updated_at = now(),
+    modified_since_ack = case when p_status = 'en_preparation' then false else modified_since_ack end
+  where id = p_id;
+
+  v_label := case p_status
+    when 'en_preparation' then 'Demande prise en compte par Keemia'
+    when 'livree' then 'Matériel livré' when 'en_livraison' then 'Livraison en cours'
+    when 'recuperee' then 'Matériel récupéré sur site'
+    when 'terminee' then 'Demande terminée'
+    when 'annulee' then 'Demande annulée' else p_status end;
+  insert into public.request_events(request_id, kind, message) values (p_id, p_status, v_label || coalesce(nullif(' : ' || p_message, ' : '), ''));
+  v_link := '/demandes/' || p_id;
+  if r.created_by <> auth.uid() then
+    perform public.notify(r.created_by, v_label, '#' || r.number || ' ' || r.title, v_link);
+  end if;
+  if p_status = 'annulee' then
+    perform public.notify_role(array['logistique','admin'], v_label, '#' || r.number || ' ' || r.title, v_link, auth.uid());
+  end if;
+end $$;
+
+create or replace function public.validate_preparation(p_id uuid, p_alloc jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.requests; a jsonb; l public.request_lines; art public.articles; k text; v int; u text; n int;
+begin
+  if not public.is_staff() then raise exception 'Réservé à la logistique'; end if;
+  select * into r from public.requests where id = p_id for update;
+  if r.status <> 'en_preparation' then raise exception 'La demande doit être « en préparation »'; end if;
+
+  for a in select * from jsonb_array_elements(p_alloc) loop
+    select * into l from public.request_lines where id = (a->>'line_id')::uuid and request_id = p_id;
+    if not found then raise exception 'Ligne inconnue'; end if;
+    if l.qty_delivery = 0 then continue; end if;
+    select * into art from public.articles where id = l.article_id for update;
+    if art.pending then raise exception 'Valide d''abord la nouvelle référence proposée « % » dans le stock', art.name_fr; end if;
+    if art.individualized then
+      n := 0;
+      for u in select jsonb_array_elements_text(coalesce(a->'units','[]'::jsonb)) loop
+        update public.article_units set in_stock = false where id = u::uuid and article_id = art.id and in_stock;
+        if not found then raise exception 'Unité % déjà sortie', u; end if;
+        insert into public.stock_movements(article_id, unit_id, request_id, kind, qty) values (art.id, u::uuid, p_id, 'sortie', -1);
+        n := n + 1;
+      end loop;
+      if n <> l.qty_delivery then raise exception 'Nombre d''unités différent de la quantité demandée pour %', art.reference; end if;
+      update public.request_lines set prepared = jsonb_build_object('units', a->'units') where id = l.id;
+    else
+      n := 0;
+      for k in select unnest(array['bon','moyen','mauvais']) loop
+        v := coalesce((a->>k)::int, 0);
+        if v < 0 then raise exception 'Quantité négative'; end if;
+        if v > 0 then
+          execute format('update public.articles set %1$I = %1$I - $1, last_use = current_date, updated_at = now() where id = $2 and %1$I >= $1',
+            'qty_' || case k when 'bon' then 'good' when 'moyen' then 'medium' else 'bad' end) using v, art.id;
+          if not found then raise exception 'Stock insuffisant pour % (%)', art.reference, k; end if;
+          insert into public.stock_movements(article_id, request_id, kind, state, qty) values (art.id, p_id, 'sortie', k, -v);
+          n := n + v;
+        end if;
+      end loop;
+      if n <> l.qty_delivery then raise exception 'Répartition différente de la quantité demandée pour %', art.reference; end if;
+      update public.request_lines set prepared = jsonb_build_object('bon', coalesce((a->>'bon')::int,0),
+        'moyen', coalesce((a->>'moyen')::int,0), 'mauvais', coalesce((a->>'mauvais')::int,0)) where id = l.id;
+    end if;
+  end loop;
+
+  if exists (select 1 from public.request_lines where request_id = p_id and qty_delivery > 0 and prepared is null) then
+    raise exception 'Toutes les lignes doivent être préparées';
+  end if;
+
+  update public.articles set last_use = current_date
+    where id in (select article_id from public.request_lines where request_id = p_id);
+  update public.requests set status = 'preparee', updated_at = now() where id = p_id;
+  insert into public.request_events(request_id, kind, message) values (p_id, 'preparee', 'Préparation validée, stock déduit');
+  perform public.notify(r.created_by, 'Préparation terminée', '#' || r.number || ' ' || r.title, '/demandes/' || p_id);
+end $$;
+
+create or replace function public.step_back_request(p_id uuid)
+returns text language plpgsql security definer set search_path = public as $$
+declare r public.requests; v_prev text; v_returned boolean; v_as public.request_assignments;
+begin
+  select * into r from public.requests where id = p_id for update;
+  if not found then raise exception 'Demande introuvable'; end if;
+  select * into v_as from public.request_assignments where request_id = p_id;
+  if not public.is_staff() then
+    -- le régisseur peut revenir en arrière sur sa livraison pendant 24 h
+    if not (public.my_role() = 'regisseur' and v_as.regisseur_id = auth.uid() and r.status = 'livree'
+            and v_as.delivered_at > now() - interval '24 hours') then
+      raise exception 'Non autorisé';
+    end if;
+  end if;
+
+  select exists(select 1 from public.request_lines where request_id = p_id and returned is not null) into v_returned;
+
+  v_prev := case r.status
+    when 'en_preparation' then 'en_demande'
+    when 'preparee' then 'en_preparation'
+    when 'en_livraison' then 'preparee'
+    when 'livree' then case when v_as.request_id is not null then 'en_livraison' else 'preparee' end
+    when 'recuperee' then case when r.has_delivery then 'livree' else 'en_preparation' end
+    when 'terminee' then case when r.kind = 'depot' then 'en_livraison' when v_returned or r.has_pickup then 'recuperee' else 'livree' end
+    when 'annulee' then 'en_demande'
+    else null end;
+  if v_prev is null then raise exception 'Pas de statut précédent pour cette demande'; end if;
+
+  if r.status = 'preparee' then perform public.revert_preparation(p_id); end if;
+  if r.status = 'terminee' and r.kind = 'depot' then perform public.revert_reception(p_id);
+  elsif r.status = 'terminee' and v_returned then perform public.revert_return(p_id); end if;
+  if r.status = 'en_livraison' and r.kind = 'evenement' then delete from public.request_assignments where request_id = p_id; end if;
+  if r.status = 'livree' and v_as.request_id is not null then
+    update public.request_assignments set delivered_at = null where request_id = p_id;
+  end if;
+
+  update public.requests set status = v_prev, updated_at = now() where id = p_id;
+  insert into public.request_events(request_id, user_id, kind, message)
+    values (p_id, case when public.my_role() = 'regisseur' then null else auth.uid() end, 'retour_arriere', 'Retour en arrière : « ' || public.status_label(r.status) || ' » → « ' || public.status_label(v_prev) || ' »');
+  if r.created_by <> auth.uid() and not (r.status = 'livree' and v_prev = 'en_livraison') then
+    perform public.notify(r.created_by, 'Statut de la demande corrigé', '#' || r.number || ' ' || r.title, '/demandes/' || p_id);
+  end if;
+  return v_prev;
+end $$;
+
+create or replace function public.delete_request(p_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.requests;
+begin
+  select * into r from public.requests where id = p_id for update;
+  if not found then raise exception 'Demande introuvable'; end if;
+  if not (public.is_staff() or (r.created_by = auth.uid() and r.status in ('reservation','en_demande','annulee'))) then
+    raise exception 'Non autorisé à supprimer cette demande';
+  end if;
+  if r.status in ('livree','recuperee') or (r.kind = 'depot' and r.status = 'terminee') then
+    raise exception 'Le matériel est encore sorti : contrôle le retour ou reviens en arrière avant de supprimer';
+  end if;
+  if r.status in ('preparee','en_livraison') then perform public.revert_preparation(p_id); end if;
+  perform public.notify_role(array['logistique','admin'], 'Demande supprimée', '#' || r.number || ' ' || r.title, '/demandes', auth.uid());
+  delete from public.notifications where link = '/demandes/' || p_id;
+  delete from public.requests where id = p_id;
+end $$;
+
+-- ---------- Livraison : départ (régisseur + véhicule) et validation sur site ----------
+create or replace function public.start_delivery(p_id uuid, p_regisseur uuid, p_vehicle uuid, p_vehicle_label text)
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.requests; v_label text := trim(coalesce(p_vehicle_label, ''));
+begin
+  if not public.is_staff() then raise exception 'Réservé à la logistique'; end if;
+  select * into r from public.requests where id = p_id for update;
+  if not found then raise exception 'Demande introuvable'; end if;
+  if r.kind <> 'evenement' or r.status <> 'preparee' then raise exception 'La demande doit être préparée'; end if;
+  if not exists (select 1 from public.profiles where id = p_regisseur and role = 'regisseur' and active) then
+    raise exception 'Choisis un régisseur';
+  end if;
+  if p_vehicle is not null then
+    select trim(name || ' ' || plate) into v_label from public.vehicles where id = p_vehicle;
+  end if;
+  if coalesce(v_label, '') = '' then raise exception 'Choisis un véhicule ou saisis une immatriculation'; end if;
+  insert into public.request_assignments(request_id, regisseur_id, vehicle_id, vehicle_label)
+    values (p_id, p_regisseur, p_vehicle, v_label)
+  on conflict (request_id) do update set regisseur_id = excluded.regisseur_id, vehicle_id = excluded.vehicle_id,
+    vehicle_label = excluded.vehicle_label, assigned_by = auth.uid(), assigned_at = now(), delivered_at = null;
+  update public.requests set status = 'en_livraison', updated_at = now() where id = p_id;
+  insert into public.request_events(request_id, kind, message) values (p_id, 'en_livraison', 'Livraison en cours');
+  perform public.notify(p_regisseur, 'Nouvelle livraison attribuée', '#' || r.number || ' ' || r.title, '/demandes/' || p_id);
+  if r.created_by <> auth.uid() then
+    perform public.notify(r.created_by, 'Livraison en cours', '#' || r.number || ' ' || r.title, '/demandes/' || p_id);
+  end if;
+end $$;
+
+create or replace function public.validate_delivery(p_id uuid, p_signature_url text, p_signer text, p_photos jsonb, p_note text)
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.requests; a public.request_assignments;
+begin
+  select * into r from public.requests where id = p_id for update;
+  select * into a from public.request_assignments where request_id = p_id;
+  if not found or r.status <> 'en_livraison' then raise exception 'Cette livraison n''est pas en cours'; end if;
+  if not (public.is_staff() or a.regisseur_id = auth.uid()) then raise exception 'Non autorisé'; end if;
+  if coalesce(p_signature_url, '') = '' then raise exception 'La signature est obligatoire'; end if;
+  update public.request_assignments set delivered_at = now(), signature_url = p_signature_url,
+    signer_name = coalesce(p_signer, ''), photos = coalesce(a.photos, '[]'::jsonb) || coalesce(p_photos, '[]'::jsonb),
+    delivery_note = coalesce(p_note, '')
+  where request_id = p_id;
+  update public.requests set status = 'livree', updated_at = now() where id = p_id;
+  insert into public.request_events(request_id, user_id, kind, message)
+    values (p_id, null, 'livree', 'Matériel livré' || case when coalesce(p_signer,'') <> '' then ', signé par ' || p_signer else '' end);
+  perform public.notify(r.created_by, 'Matériel livré', '#' || r.number || ' ' || r.title, '/demandes/' || p_id);
+  perform public.notify_role(array['logistique','admin'], 'Livraison validée sur site', '#' || r.number || ' ' || r.title, '/demandes/' || p_id, auth.uid());
+end $$;
+
+-- Ajout de photos après coup (régisseur pendant 24 h, ou logistique)
+create or replace function public.add_delivery_photos(p_id uuid, p_photos jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare a public.request_assignments;
+begin
+  select * into a from public.request_assignments where request_id = p_id;
+  if not found then raise exception 'Livraison introuvable'; end if;
+  if not (public.is_staff() or (a.regisseur_id = auth.uid() and (a.delivered_at is null or a.delivered_at > now() - interval '24 hours'))) then
+    raise exception 'Non autorisé';
+  end if;
+  update public.request_assignments set photos = photos || coalesce(p_photos, '[]'::jsonb) where request_id = p_id;
+end $$;
+
+-- Preuve de livraison (signature, photos) visible par tous ceux qui voient la demande ; jamais le régisseur ni le véhicule
+create or replace function public.delivery_proof(p_id uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('delivered_at', a.delivered_at, 'signature_url', a.signature_url,
+    'signer_name', a.signer_name, 'photos', a.photos, 'note', a.delivery_note)
+  from public.request_assignments a
+  where a.request_id = p_id and (public.my_role() <> 'regisseur' or public.regisseur_sees(p_id))
+$$;
+
+-- ---------- Articles proposés par le client ----------
+create or replace function public.propose_article(p_data jsonb, p_photos jsonb default '[]'::jsonb)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare v_id uuid := gen_random_uuid(); v_ref text; u text; i int := 0;
+begin
+  if public.my_role() is null or public.my_role() = 'regisseur' then raise exception 'Non autorisé'; end if;
+  if coalesce(trim(p_data->>'name_fr'), '') = '' then raise exception 'Donne un nom à l''article'; end if;
+  v_ref := upper(regexp_replace(coalesce(nullif(trim(p_data->>'reference'), ''), 'NOUVEAU-' || upper(substr(v_id::text, 1, 6))), '\s+', '', 'g'));
+  if exists (select 1 from public.articles where reference = v_ref) then v_ref := v_ref || '-' || upper(substr(v_id::text, 1, 4)); end if;
+  insert into public.articles(id, reference, name_fr, name_en, name_pt, category, subcategory, conditioning, comment,
+    length_cm, width_cm, height_cm, diameter_cm, weight_kg, pending, proposed_by, qty_good, qty_medium, qty_bad, qty_hs)
+  values (v_id, v_ref, p_data->>'name_fr', coalesce(p_data->>'name_en',''), coalesce(p_data->>'name_pt',''),
+    coalesce(nullif(p_data->>'category',''), 'OTHER'), upper(coalesce(p_data->>'subcategory','')), coalesce(p_data->>'conditioning',''),
+    coalesce(p_data->>'comment',''),
+    nullif(p_data->>'length_cm','')::numeric, nullif(p_data->>'width_cm','')::numeric, nullif(p_data->>'height_cm','')::numeric,
+    nullif(p_data->>'diameter_cm','')::numeric, nullif(p_data->>'weight_kg','')::numeric,
+    not public.is_staff(), auth.uid(), 0, 0, 0, 0);
+  for u in select jsonb_array_elements_text(coalesce(p_photos, '[]'::jsonb)) loop
+    insert into public.photos(article_id, url, position) values (v_id, u, i); i := i + 1;
+  end loop;
+  if not public.is_staff() then
+    perform public.notify_role(array['logistique','admin'], 'Nouvel article proposé', p_data->>'name_fr', '/stock/' || v_id, auth.uid());
+  end if;
+  return v_id;
+end $$;
+
+-- ---------- Livraison au dépôt Keemia ----------
+-- p_header : {title, delivery_at (arrivée prévue), comments} ; p_lines : [{article_id, qty_delivery, comment}]
+create or replace function public.save_inbound(p_id uuid, p_header jsonb, p_lines jsonb)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare r public.requests; v_id uuid := p_id; x jsonb; i int := 0;
+begin
+  if public.my_role() is null or public.my_role() = 'regisseur' then raise exception 'Non autorisé'; end if;
+  if coalesce(trim(p_header->>'title'), '') = '' then raise exception 'Donne un titre'; end if;
+  if jsonb_array_length(coalesce(p_lines, '[]'::jsonb)) = 0 then raise exception 'Ajoute au moins un article'; end if;
+  if p_id is null then
+    insert into public.requests(title, kind, status, has_delivery, has_pickup, period_mode, created_by)
+      values (p_header->>'title', 'depot', 'en_livraison', true, false, 'ponctuelle', auth.uid()) returning id into v_id;
+  else
+    select * into r from public.requests where id = p_id for update;
+    if not found or r.kind <> 'depot' then raise exception 'Demande introuvable'; end if;
+    if r.status <> 'en_livraison' then raise exception 'Cette livraison est déjà réceptionnée ou annulée'; end if;
+    if not (public.is_staff() or r.created_by = auth.uid() or public.my_role() = 'client') then raise exception 'Non autorisé'; end if;
+  end if;
+  update public.requests set title = p_header->>'title', delivery_at = nullif(p_header->>'delivery_at','')::timestamptz,
+    comments = coalesce(p_header->>'comments',''), updated_at = now() where id = v_id;
+  delete from public.request_lines where request_id = v_id;
+  for x in select * from jsonb_array_elements(p_lines) loop
+    if coalesce((x->>'qty_delivery')::int, 0) > 0 then
+      insert into public.request_lines(request_id, article_id, qty_delivery, qty_pickup, comment, position)
+        values (v_id, (x->>'article_id')::uuid, (x->>'qty_delivery')::int, 0, coalesce(x->>'comment',''), i);
+      i := i + 1;
+    end if;
+  end loop;
+  insert into public.request_events(request_id, kind, message)
+    values (v_id, 'depot', case when p_id is null then 'Livraison au dépôt annoncée' else 'Livraison au dépôt modifiée' end);
+  perform public.notify_role(array['logistique','admin'],
+    case when p_id is null then 'Livraison au dépôt annoncée' else 'Livraison au dépôt modifiée' end,
+    p_header->>'title', '/demandes/' || v_id, auth.uid());
+  return v_id;
+end $$;
+
+-- Réception au dépôt : intègre au stock (et valide les nouvelles références)
+-- p_receipts : [{line_id, bon, moyen, mauvais, hs}]
+create or replace function public.receive_inbound(p_id uuid, p_receipts jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare r public.requests; x jsonb; l public.request_lines; art public.articles; k text; v int; n int; v_units jsonb; v_uid uuid; v_num int;
+  v_total int := 0; v_planned int := 0;
+begin
+  if not public.is_staff() then raise exception 'Réservé à la logistique'; end if;
+  select * into r from public.requests where id = p_id for update;
+  if r.kind <> 'depot' or r.status <> 'en_livraison' then raise exception 'Cette livraison n''est pas en attente de réception'; end if;
+  for x in select * from jsonb_array_elements(p_receipts) loop
+    select * into l from public.request_lines where id = (x->>'line_id')::uuid and request_id = p_id;
+    if not found then raise exception 'Ligne inconnue'; end if;
+    select * into art from public.articles where id = l.article_id for update;
+    if art.pending then update public.articles set pending = false where id = art.id; end if;
+    v_units := '[]'::jsonb; n := 0;
+    for k in select unnest(array['bon','moyen','mauvais','hs']) loop
+      v := coalesce((x->>k)::int, 0);
+      if v < 0 then raise exception 'Quantité négative'; end if;
+      if v > 0 then
+        if art.individualized then
+          for i in 1..v loop
+            select coalesce(max(num), 0) + 1 into v_num from public.article_units where article_id = art.id;
+            if v_num > 999 then raise exception 'Plus de 999 références pour %', art.reference; end if;
+            insert into public.article_units(article_id, num, state) values (art.id, v_num, k) returning id into v_uid;
+            v_units := v_units || to_jsonb(v_uid::text);
+            insert into public.stock_movements(article_id, unit_id, request_id, kind, state, qty) values (art.id, v_uid, p_id, 'reception', k, 1);
+          end loop;
+        else
+          execute format('update public.articles set %1$I = %1$I + $1, updated_at = now() where id = $2',
+            'qty_' || case k when 'bon' then 'good' when 'moyen' then 'medium' when 'mauvais' then 'bad' else 'hs' end) using v, art.id;
+          insert into public.stock_movements(article_id, request_id, kind, state, qty) values (art.id, p_id, 'reception', k, v);
+        end if;
+        n := n + v;
+      end if;
+    end loop;
+    update public.request_lines set received = x || jsonb_build_object('units', v_units) where id = l.id;
+    v_total := v_total + n; v_planned := v_planned + l.qty_delivery;
+  end loop;
+  update public.requests set status = 'terminee', updated_at = now() where id = p_id;
+  insert into public.request_events(request_id, kind, message)
+    values (p_id, 'receptionnee', 'Livraison réceptionnée au dépôt : ' || v_total || ' pièce(s) reçue(s) sur ' || v_planned || ' annoncée(s)');
+  perform public.notify(r.created_by, 'Livraison réceptionnée', '#' || r.number || ' ' || r.title, '/demandes/' || p_id);
+end $$;
+
+create or replace function public.revert_reception(p_request uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare l record; k text; v int; col text; cur int; u text;
+begin
+  for l in select rl.*, a.individualized from public.request_lines rl join public.articles a on a.id = rl.article_id
+           where rl.request_id = p_request and rl.received is not null loop
+    if l.individualized then
+      for u in select jsonb_array_elements_text(coalesce(l.received->'units', '[]'::jsonb)) loop
+        update public.article_units set active = false, in_stock = false where id = u::uuid;
+        insert into public.stock_movements(article_id, unit_id, request_id, kind, qty, note)
+          values (l.article_id, u::uuid, p_request, 'annulation_reception', -1, 'Réception annulée');
+      end loop;
+    else
+      for k in select unnest(array['bon','moyen','mauvais','hs']) loop
+        v := coalesce((l.received->>k)::int, 0);
+        if v > 0 then
+          col := 'qty_' || case k when 'bon' then 'good' when 'moyen' then 'medium' when 'mauvais' then 'bad' else 'hs' end;
+          execute format('select %I from public.articles where id = $1 for update', col) into cur using l.article_id;
+          if cur < v then raise exception 'Impossible d''annuler la réception : le stock a déjà bougé depuis'; end if;
+          execute format('update public.articles set %1$I = %1$I - $1, updated_at = now() where id = $2', col) using v, l.article_id;
+          insert into public.stock_movements(article_id, request_id, kind, state, qty, note)
+            values (l.article_id, p_request, 'annulation_reception', k, -v, 'Réception annulée');
+        end if;
+      end loop;
+    end if;
+    update public.request_lines set received = null where id = l.id;
+  end loop;
+end $$;
+
+-- ---------- Devis ----------
+-- p_lines : [{category, subcategory, label, unit, qty, unit_price}]
+-- Modifier un devis déjà envoyé crée une nouvelle version (l'ancienne reste visible jusqu'à validation de la nouvelle)
+create or replace function public.save_quote(p_id uuid, p_request uuid, p_notes text, p_lines jsonb)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare q public.quotes; v_id uuid; x jsonb; i int := 0; v_total numeric := 0; v_req uuid := p_request;
+begin
+  if not public.is_staff() then raise exception 'Réservé à la logistique'; end if;
+  if p_id is not null then
+    select * into q from public.quotes where id = p_id for update;
+    if not found then raise exception 'Devis introuvable'; end if;
+    v_req := q.request_id;
+  end if;
+  if p_id is not null and q.status = 'brouillon' then
+    v_id := p_id;
+  else
+    insert into public.quotes(request_id, version, status, replaces)
+      values (v_req, coalesce((select max(version) from public.quotes where request_id = v_req), 0) + 1, 'brouillon',
+              case when p_id is not null then p_id end)
+      returning id into v_id;
+  end if;
+  delete from public.quote_lines where quote_id = v_id;
+  for x in select * from jsonb_array_elements(coalesce(p_lines, '[]'::jsonb)) loop
+    insert into public.quote_lines(quote_id, category, subcategory, label, unit, qty, unit_price, position)
+      values (v_id, x->>'category', coalesce(x->>'subcategory',''), coalesce(nullif(x->>'label',''), '—'), coalesce(x->>'unit','forfait'),
+              coalesce((x->>'qty')::numeric, 0), coalesce((x->>'unit_price')::numeric, 0), i);
+    v_total := v_total + coalesce((x->>'qty')::numeric, 0) * coalesce((x->>'unit_price')::numeric, 0);
+    i := i + 1;
+  end loop;
+  update public.quotes set notes = coalesce(p_notes, ''), total_ht = round(v_total, 2), updated_at = now() where id = v_id;
+  return v_id;
+end $$;
+
+create or replace function public.send_quote(p_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare q public.quotes; r public.requests;
+begin
+  if not public.is_staff() then raise exception 'Réservé à la logistique'; end if;
+  select * into q from public.quotes where id = p_id for update;
+  if q.status <> 'brouillon' then raise exception 'Ce devis a déjà été envoyé'; end if;
+  if not exists (select 1 from public.quote_lines where quote_id = p_id) then raise exception 'Le devis est vide'; end if;
+  update public.quotes set status = 'a_valider_sb', keemia_validated_by = auth.uid(), keemia_validated_at = now(), updated_at = now() where id = p_id;
+  select * into r from public.requests where id = q.request_id;
+  insert into public.request_events(request_id, kind, message)
+    values (q.request_id, 'devis', 'Devis v' || q.version || ' validé par Keemia, en attente de validation Super Bock');
+  perform public.notify(r.created_by, case when q.replaces is null then 'Nouveau devis à valider' else 'Devis modifié à valider' end,
+    '#' || r.number || ' ' || r.title || ' · v' || q.version, '/devis/' || p_id);
+  perform public.notify_role(array['client'], case when q.replaces is null then 'Nouveau devis à valider' else 'Devis modifié à valider' end,
+    '#' || r.number || ' ' || r.title || ' · v' || q.version, '/devis/' || p_id, r.created_by);
+end $$;
+
+create or replace function public.answer_quote(p_id uuid, p_accept boolean, p_comment text)
+returns void language plpgsql security definer set search_path = public as $$
+declare q public.quotes; r public.requests;
+begin
+  if public.my_role() not in ('client','admin') then raise exception 'Réservé à Super Bock'; end if;
+  select * into q from public.quotes where id = p_id for update;
+  if q.status <> 'a_valider_sb' then raise exception 'Ce devis n''est pas en attente de validation'; end if;
+  update public.quotes set status = case when p_accept then 'validee' else 'refusee' end,
+    sb_validated_by = auth.uid(), sb_validated_at = now(), sb_comment = coalesce(p_comment, ''), updated_at = now()
+  where id = p_id;
+  if p_accept then
+    -- les versions précédentes du même devis sont remplacées
+    update public.quotes set status = 'remplacee', updated_at = now()
+      where request_id = q.request_id and id <> p_id and version < q.version and status in ('validee','a_valider_sb');
+  end if;
+  select * into r from public.requests where id = q.request_id;
+  insert into public.request_events(request_id, kind, message)
+    values (q.request_id, 'devis', 'Devis v' || q.version || case when p_accept then ' validé par Super Bock' else ' refusé par Super Bock' end
+      || coalesce(nullif(' : ' || p_comment, ' : '), ''));
+  perform public.notify_role(array['logistique','admin'], case when p_accept then 'Devis validé par Super Bock' else 'Devis refusé par Super Bock' end,
+    '#' || r.number || ' ' || r.title || ' · v' || q.version, '/devis/' || p_id, auth.uid());
+end $$;
+
+create or replace function public.delete_quote(p_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_staff() then raise exception 'Réservé à la logistique'; end if;
+  if not exists (select 1 from public.quotes where id = p_id and status = 'brouillon') then
+    raise exception 'Seul un brouillon peut être supprimé';
+  end if;
+  delete from public.quotes where id = p_id;
+end $$;
+
+-- ---------- Droits d'accès ----------
+alter table public.vehicles enable row level security;
+alter table public.request_assignments enable row level security;
+alter table public.article_links enable row level security;
+alter table public.quote_rates enable row level security;
+alter table public.quotes enable row level security;
+alter table public.quote_lines enable row level security;
+
+drop policy if exists p_req_read on public.requests;
+create policy p_req_read on public.requests for select to authenticated
+  using (public.my_role() <> 'regisseur' or public.regisseur_sees(id));
+drop policy if exists p_lines_read on public.request_lines;
+create policy p_lines_read on public.request_lines for select to authenticated
+  using (public.my_role() <> 'regisseur' or public.regisseur_sees(request_id));
+drop policy if exists p_events_read on public.request_events;
+create policy p_events_read on public.request_events for select to authenticated
+  using (public.my_role() <> 'regisseur' or public.regisseur_sees(request_id));
+
+drop policy if exists p_vehicles_read on public.vehicles;
+create policy p_vehicles_read on public.vehicles for select to authenticated using (public.is_staff());
+drop policy if exists p_vehicles_write on public.vehicles;
+create policy p_vehicles_write on public.vehicles for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists p_assign_read on public.request_assignments;
+create policy p_assign_read on public.request_assignments for select to authenticated
+  using (public.is_staff() or (regisseur_id = auth.uid() and public.regisseur_sees(request_id)));
+
+drop policy if exists p_links_read on public.article_links;
+create policy p_links_read on public.article_links for select to authenticated using (true);
+drop policy if exists p_links_write on public.article_links;
+create policy p_links_write on public.article_links for all to authenticated using (public.is_staff()) with check (public.is_staff());
+
+drop policy if exists p_rates_read on public.quote_rates;
+create policy p_rates_read on public.quote_rates for select to authenticated using (public.is_staff());
+drop policy if exists p_rates_write on public.quote_rates;
+create policy p_rates_write on public.quote_rates for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists p_quotes_read on public.quotes;
+create policy p_quotes_read on public.quotes for select to authenticated
+  using (public.is_staff() or (public.my_role() = 'client' and status <> 'brouillon'));
+drop policy if exists p_qlines_read on public.quote_lines;
+create policy p_qlines_read on public.quote_lines for select to authenticated
+  using (exists (select 1 from public.quotes q where q.id = quote_id
+                 and (public.is_staff() or (public.my_role() = 'client' and q.status <> 'brouillon'))));
+
+-- Fichiers : photos/signature de livraison, photos d'articles proposés
+drop policy if exists "deliveries_write" on storage.objects;
+create policy "deliveries_write" on storage.objects for insert to authenticated
+  with check (bucket_id = 'photos' and name like 'deliveries/%' and (public.is_staff() or public.my_role() = 'regisseur'));
+drop policy if exists "proposals_write" on storage.objects;
+create policy "proposals_write" on storage.objects for insert to authenticated
+  with check (bucket_id = 'photos' and name like 'proposals/' || auth.uid()::text || '/%');
+
+-- Fonctions internes
+revoke execute on function public.revert_reception(uuid) from public, anon, authenticated;
+grant execute on function public.start_delivery(uuid, uuid, uuid, text) to authenticated;
+grant execute on function public.validate_delivery(uuid, text, text, jsonb, text) to authenticated;
+grant execute on function public.add_delivery_photos(uuid, jsonb) to authenticated;
+grant execute on function public.delivery_proof(uuid) to authenticated;
+grant execute on function public.propose_article(jsonb, jsonb) to authenticated;
+grant execute on function public.save_inbound(uuid, jsonb, jsonb) to authenticated;
+grant execute on function public.receive_inbound(uuid, jsonb) to authenticated;
+grant execute on function public.save_quote(uuid, uuid, text, jsonb) to authenticated;
+grant execute on function public.send_quote(uuid) to authenticated;
+grant execute on function public.answer_quote(uuid, boolean, text) to authenticated;
+grant execute on function public.delete_quote(uuid) to authenticated;
+grant select on public.vehicles, public.request_assignments, public.article_links, public.quote_rates, public.quotes, public.quote_lines to authenticated;
+grant insert, update, delete on public.vehicles, public.article_links, public.quote_rates to authenticated;
+
+-- Quelques tarifs de départ (à ajuster dans l'Admin)
+insert into public.quote_rates(category, subcategory, label, unit, price, position)
+select * from (values
+  ('gestion','Préparation','Préparation de commande','forfait',0,1),
+  ('gestion','Stockage','Stockage mensuel','mois',0,2),
+  ('transport','Livraison','Livraison Paris / IDF','trajet',0,3),
+  ('transport','Livraison','Livraison province','km',0,4),
+  ('rh','Installation','Installateur','heure',0,5),
+  ('rh','Régie','Régisseur','jour',0,6),
+  ('autre','Divers','Frais divers','forfait',0,7)
+) v(category, subcategory, label, unit, price, position)
+where not exists (select 1 from public.quote_rates);
+
+notify pgrst, 'reload schema';
 -- Import initial du stock depuis le Google Sheet "SuperBock - Stock KEEMIA"
 insert into public.articles (reference,name_fr,name_en,name_pt,category,subcategory,conditioning,comment,qty_good,qty_medium,qty_bad,last_use) values
 ('BARVM_BARMATS_CORUJA','Tapis de bar Coruja','Bar mats Corruja','Tapete de bar Coruja','BAR VISIBILITY','BARMATS','M= A laver','',41,0,0,'2026-12-08'),

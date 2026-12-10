@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { loadRequests, loadSites, loadProfiles } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
 import { ACTIVE_STATUSES, PAST_STATUSES, STATUS, normalize } from '../lib/format'
+import { StepsIcon, ParcelIcon } from '../components/Icons.jsx'
 import { Loading, ErrorBox, Empty } from '../components/ui.jsx'
 import RequestCard from '../components/RequestCard.jsx'
 
@@ -28,8 +29,11 @@ export default function Requests() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>Demandes</h1>
-        <Link to="/demandes/nouvelle" className="btn primary">+ Nouvelle demande</Link>
+        <h1><StepsIcon size={22} /> Demandes</h1>
+        <div className="actions left">
+          <Link to="/depot/nouvelle" className="btn"><ParcelIcon size={16} /> Annoncer une livraison au dépôt</Link>
+          <Link to="/demandes/nouvelle" className="btn primary">+ Nouvelle demande</Link>
+        </div>
       </div>
       <div className="tabs-inline">
         <button className={tab === 'active' ? 'active' : ''} onClick={() => { setTab('active'); setStatus('') }}>En cours</button>
@@ -47,7 +51,7 @@ export default function Requests() {
         <div className="list">
           {list.map((r) => (
             <RequestCard key={r.id} r={r} sites={data.sites} profiles={data.profiles}
-              actions={<Link className="btn small ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>} />
+              actions={r.kind === 'depot' ? null : <Link className="btn small ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>} />
           ))}
         </div>
       )}

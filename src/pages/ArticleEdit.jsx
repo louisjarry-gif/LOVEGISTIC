@@ -6,6 +6,9 @@ import { useAsync } from '../lib/useAsync'
 import { uploadPhoto } from '../lib/upload'
 import { CATEGORIES, STATES, fmtDateTime, personName, unitCode, stateLabel } from '../lib/format'
 import { Loading, ErrorBox, Field, Thumb } from '../components/ui.jsx'
+import ArticleSearch from '../components/ArticleSearch.jsx'
+import { articleName } from '../lib/format'
+import { confirmT } from '../lib/i18n.jsx'
 
 const DIMS = [['length_cm', 'Longueur (cm)'], ['width_cm', 'Largeur (cm)'], ['height_cm', 'Hauteur (cm)'], ['diameter_cm', 'Diamètre (cm)'], ['weight_kg', 'Poids (kg)']]
 const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', length_cm: '', width_cm: '', height_cm: '', diameter_cm: '', weight_kg: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0 }
@@ -16,7 +19,7 @@ export default function ArticleEdit() {
   const nav = useNavigate()
   const { data, error: loadError, reload } = useAsync(async () => {
     const stock = await loadStock()
-    if (isNew) return { stock, a: null, movements: [], profiles: {} }
+    if (isNew) return { stock, a: null, movements: [], profiles: await loadProfiles() }
     const [movements, profiles] = await Promise.all([
       q(supabase.from('stock_movements').select('*, requests(number, title)').eq('article_id', id).order('created_at', { ascending: false }).limit(200)),
       loadProfiles(),
@@ -79,7 +82,7 @@ export default function ArticleEdit() {
     } catch (err) { setError(humanError(err)) } finally { setBusy(false) }
   }
   async function delPhoto(p) {
-    if (!window.confirm('Supprimer cette photo ?')) return
+    if (!confirmT('Supprimer cette photo ?')) return
     await supabase.from('photos').delete().eq('id', p.id)
     const m = p.url.match(/\/object\/public\/photos\/(.+)$/)
     if (m) await supabase.storage.from('photos').remove([m[1]])
@@ -91,7 +94,7 @@ export default function ArticleEdit() {
   }
   async function individualize() {
     const n = a.qty_good + a.qty_medium + a.qty_bad + a.qty_hs
-    if (!window.confirm(`Créer ${n} références individualisées (${a.reference}-001 à -${String(n).padStart(3, '0')}) à partir des quantités actuelles ?`)) return
+    if (!confirmT('Créer {n} références individualisées ({a}-001 à -{b}) à partir des quantités actuelles ?', { n, a: a.reference, b: String(n).padStart(3, '0') })) return
     const { error } = await supabase.rpc('individualize_article', { p_article: a.id })
     if (error) setError(humanError(error)); else reload()
   }
@@ -108,13 +111,30 @@ export default function ArticleEdit() {
     reload()
   }
   async function removeUnit(u) {
-    if (!window.confirm(`Retirer définitivement ${unitCode(a, u)} du stock ?`)) return
+    if (!confirmT('Retirer définitivement {u} du stock ?', { u: unitCode(a, u) })) return
     await supabase.from('article_units').update({ active: false }).eq('id', u.id)
     await supabase.from('stock_movements').insert({ article_id: a.id, unit_id: u.id, kind: 'ajustement', state: u.state, qty: -1, note: 'Référence retirée du stock' })
     reload()
   }
+  async function validatePending() {
+    setError(null)
+    const { error } = await supabase.from('articles').update({ pending: false, updated_at: new Date().toISOString() }).eq('id', a.id)
+    if (error) setError(humanError(error)); else { setMsg('Référence validée : elle fait maintenant partie du stock.'); reload() }
+  }
+  async function addLink(b) {
+    const { error } = await supabase.from('article_links').insert({ article_id: a.id, linked_id: b.id, mode: 'suggestion', qty_ratio: 1 })
+    if (error) setError(humanError(error)); else reload()
+  }
+  async function updLink(l, patch) {
+    const { error } = await supabase.from('article_links').update(patch).eq('article_id', l.article_id).eq('linked_id', l.linked_id)
+    if (error) setError(humanError(error)); else reload()
+  }
+  async function delLink(l) {
+    await supabase.from('article_links').delete().eq('article_id', l.article_id).eq('linked_id', l.linked_id)
+    reload()
+  }
   async function archive() {
-    if (!window.confirm('Archiver cet article ? Il ne sera plus visible dans le stock.')) return
+    if (!confirmT('Archiver cet article ? Il ne sera plus visible dans le stock.')) return
     await supabase.from('articles').update({ active: false }).eq('id', a.id)
     nav('/stock')
   }
@@ -125,6 +145,12 @@ export default function ArticleEdit() {
       <h1>{isNew ? 'Nouvel article' : f.name_fr}</h1>
       <ErrorBox error={error} />
       {msg && <div className="info-box">{msg}</div>}
+      {a?.pending && (
+        <div className="warn-box">
+          <strong>Nouvel article proposé par {personName(data.profiles[a.proposed_by])}.</strong> Vérifie et complète la fiche (référence, nom, catégorie, quantités…), puis valide-la pour l'intégrer définitivement au stock.
+          <div className="actions left"><button className="btn primary" onClick={validatePending}>✓ Valider cette référence</button></div>
+        </div>
+      )}
 
       <form onSubmit={save} className="card form">
         <div className="row2">
@@ -204,6 +230,28 @@ export default function ArticleEdit() {
                 <button className="btn small" onClick={addUnit}>+ Ajouter une référence</button>
               </>
             )}
+          </div>
+
+          <div className="card">
+            <h3>Articles associés</h3>
+            <p className="muted small">Quand le client ajoute cet article à une demande : « Suggestion » lui propose les articles associés, « Automatique » les ajoute d'office (quantité × ratio).</p>
+            {a.links.map((l) => {
+              const b = data.stock.byId[l.linked_id]
+              if (!b) return null
+              return (
+                <div key={l.linked_id} className="linked-row">
+                  <Thumb photos={b.photos} size={36} />
+                  <span className="grow">{articleName(b, 'fr')}<br /><small className="muted">{b.reference}</small></span>
+                  <select value={l.mode} onChange={(e) => updLink(l, { mode: e.target.value })}>
+                    <option value="suggestion">Suggestion</option>
+                    <option value="auto">Automatique</option>
+                  </select>
+                  <label className="small">× <input className="tiny-input" type="number" min="0.1" step="0.1" defaultValue={l.qty_ratio} onBlur={(e) => +e.target.value > 0 && +e.target.value !== +l.qty_ratio && updLink(l, { qty_ratio: +e.target.value })} /></label>
+                  <button className="icon-btn" title="Retirer" onClick={() => delLink(l)}>🗑</button>
+                </div>
+              )
+            })}
+            <ArticleSearch stock={data.stock} filter={(b) => b.id !== a.id && !a.links.some((l) => l.linked_id === b.id)} onPick={addLink} placeholder="Associer un article (ex. : rallonge)…" />
           </div>
 
           <div className="card">

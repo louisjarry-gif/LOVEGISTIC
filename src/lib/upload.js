@@ -26,3 +26,11 @@ export async function uploadPhoto(file, folder, { square = false, max = 1600 } =
   if (error) throw error
   return supabase.storage.from('photos').getPublicUrl(path).data.publicUrl
 }
+
+// Envoi d'une image déjà prête (ex. : signature dessinée)
+export async function uploadBlob(blob, folder, ext = 'png') {
+  const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
+  const { error } = await supabase.storage.from('photos').upload(path, blob, { contentType: ext === 'png' ? 'image/png' : 'image/jpeg' })
+  if (error) throw error
+  return supabase.storage.from('photos').getPublicUrl(path).data.publicUrl
+}

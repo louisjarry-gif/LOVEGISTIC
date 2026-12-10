@@ -3,16 +3,17 @@ import { articleName, normalize } from '../lib/format'
 import { Thumb } from './ui.jsx'
 
 // Champ de recherche pour ajouter un article à une demande
-export default function ArticleSearch({ stock, onPick, placeholder = 'Ajouter un article (nom ou référence)…' }) {
+export default function ArticleSearch({ stock, onPick, filter, placeholder = 'Ajouter un article (nom ou référence)…' }) {
   const [s, setS] = useState('')
   const results = useMemo(() => {
     const n = normalize(s).trim()
     if (n.length < 2) return []
     return stock.list.filter((a) => {
+      if (filter && !filter(a)) return false
       const hay = normalize([a.name_fr, a.name_en, a.name_pt, a.reference, a.subcategory].join(' '))
       return n.split(/\s+/).every((w) => hay.includes(w))
     }).slice(0, 12)
-  }, [s, stock])
+  }, [s, stock, filter])
   return (
     <div className="article-search">
       <input type="search" value={s} onChange={(e) => setS(e.target.value)} placeholder={placeholder} />

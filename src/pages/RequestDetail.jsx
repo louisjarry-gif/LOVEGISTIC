@@ -7,30 +7,39 @@ import { useAuth } from '../lib/auth.jsx'
 import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel, STATUS } from '../lib/format'
 import { Loading, ErrorBox, StatusBadge, Thumb, Modal, StateDot } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
-import { DeliveryIcon, PickupIcon, RequestSteps } from '../components/Icons.jsx'
+import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon } from '../components/Icons.jsx'
+import { StartDeliveryModal, ValidateDeliveryModal, AddPhotosButton, AssignmentCard, DeliveryProof, ReceptionModal } from '../components/Delivery.jsx'
+import { QUOTE_STATUS, fmtEur } from '../lib/format'
+import { t, confirmT } from '../lib/i18n.jsx'
 
 export default function RequestDetail() {
   const { id } = useParams()
   const nav = useNavigate()
-  const { isStaff, profile } = useAuth()
+  const { isStaff, isRegisseur, profile } = useAuth()
   const [error, setError] = useState(null)
   const [modal, setModal] = useState(null)
   const [busy, setBusy] = useState(false)
   const { data, error: loadError, reload } = useAsync(async () => {
-    const [r, events, stock, sites, profiles] = await Promise.all([
+    const [r, events, stock, sites, profiles, assign, proof, quotes] = await Promise.all([
       q(supabase.from('requests').select('*, request_lines(*)').eq('id', id).single()),
       q(supabase.from('request_events').select('*').eq('request_id', id).order('created_at', { ascending: false })),
       loadStock(), loadSites(), loadProfiles(),
+      supabase.from('request_assignments').select('*').eq('request_id', id).maybeSingle().then((x) => x.data),
+      supabase.rpc('delivery_proof', { p_id: id }).then((x) => x.data),
+      supabase.from('quotes').select('*').eq('request_id', id).order('version', { ascending: false }).then((x) => x.data || []),
     ])
     r.request_lines.sort((a, b) => a.position - b.position)
-    return { r, events, stock, sites: Object.fromEntries(sites.map((s) => [s.id, s])), profiles }
+    return { r, events, stock, sites: Object.fromEntries(sites.map((s) => [s.id, s])), profiles, assign, proof, quotes }
   }, [id])
 
   if (!data) return <div className="page"><ErrorBox error={loadError} /><Loading /></div>
-  const { r, events, stock, sites, profiles } = data
+  const { r, events, stock, sites, profiles, assign, proof, quotes } = data
+  const isDepot = r.kind === 'depot'
+  const myDelivery = isRegisseur && assign?.regisseur_id === profile.id
+  const within24h = assign?.delivered_at && Date.now() - new Date(assign.delivered_at).getTime() < 864e5
 
   async function setStatus(status, confirmMsg) {
-    if (confirmMsg && !window.confirm(confirmMsg)) return
+    if (confirmMsg && !confirmT(confirmMsg)) return
     setBusy(true); setError(null)
     const { error } = await supabase.rpc('set_request_status', { p_id: r.id, p_status: status, p_message: '' })
     setBusy(false)
@@ -39,23 +48,23 @@ export default function RequestDetail() {
 
   async function stepBack() {
     const label = STATUS[r.status]?.label
-    if (!window.confirm(`Revenir à l'étape précédente ?\n\nLa demande quitte le statut « ${label} ». Si du stock avait été sorti ou réintégré à cette étape, il est remis comme avant.`)) return
+    if (!confirmT("Revenir à l'étape précédente ?\n\nLa demande quitte le statut « {label} ». Si du stock avait été sorti ou réintégré à cette étape, il est remis comme avant.", { label: t(label) })) return
     setBusy(true); setError(null)
     const { error } = await supabase.rpc('step_back_request', { p_id: r.id })
     setBusy(false)
     if (error) setError(humanError(error)); else reload()
   }
   async function remove() {
-    if (!window.confirm(`⚠️ Supprimer définitivement la demande #${r.number} « ${r.title} » ?\n\nElle disparaîtra de l'historique et du planning, et le matériel réservé sera libéré. Cette action est irréversible.`)) return
+    if (!confirmT("⚠️ Supprimer définitivement la demande #{n} « {title} » ?\n\nElle disparaîtra de l'historique et du planning, et le matériel réservé sera libéré. Cette action est irréversible.", { n: r.number, title: r.title })) return
     setBusy(true); setError(null)
     const { error } = await supabase.rpc('delete_request', { p_id: r.id })
     setBusy(false)
     if (error) setError(humanError(error)); else nav('/demandes', { replace: true })
   }
 
-  const editable = !['livree', 'recuperee', 'terminee', 'annulee'].includes(r.status)
-  const canCancel = editable && (isStaff || profile.role === 'client' || r.created_by === profile.id)
-  const canDelete = !['livree', 'recuperee'].includes(r.status) &&
+  const editable = !isRegisseur && !['en_livraison', 'livree', 'recuperee', 'terminee', 'annulee'].includes(r.status)
+  const canCancel = editable && !(isDepot && r.status !== 'en_livraison') && (isStaff || profile.role === 'client' || r.created_by === profile.id)
+  const canDelete = !isRegisseur && !['livree', 'recuperee'].includes(r.status) && !(isDepot && r.status === 'terminee') &&
     (isStaff || (r.created_by === profile.id && ['reservation', 'en_demande', 'annulee'].includes(r.status)))
   const ds = sites[r.delivery_site_id]
   const ps = sites[r.pickup_site_id]
@@ -66,22 +75,51 @@ export default function RequestDetail() {
       <div className="page-head">
         <div>
           <h1>#{r.number} · {r.title}</h1>
-          <p className="muted">Créée par {personName(profiles[r.created_by])} le {fmtDateTime(r.created_at)} · {r.period_mode === 'periode' ? 'Période connue (réservation)' : 'Ponctuelle'}</p>
+          <p className="muted">Créée par {personName(profiles[r.created_by])} le {fmtDateTime(r.created_at)} · {isDepot ? 'Livraison au dépôt Keemia' : r.period_mode === 'periode' ? 'Période connue (réservation)' : 'Ponctuelle'}</p>
         </div>
-        <StatusBadge status={r.status} />
+        <StatusBadge status={r.status} kind={r.kind} />
       </div>
-      <RequestSteps status={r.status} hasDelivery={r.has_delivery} />
+      <RequestSteps status={r.status} hasDelivery={r.has_delivery} kind={r.kind} />
       <ErrorBox error={error} />
 
       {/* Actions logistique */}
-      {isStaff && (
+      {myDelivery && (
+        <div className="card action-card no-print">
+          <h3>Ma livraison</h3>
+          <div className="actions left">
+            {r.status === 'en_livraison' && <button className="btn primary big" onClick={() => setModal('deliver')}>✍️ Valider la livraison (signature)</button>}
+            {r.status === 'livree' && within24h && (
+              <>
+                <AddPhotosButton r={r} onDone={reload} />
+                <button className="btn ghost" disabled={busy} onClick={stepBack}>↩ Revenir en arrière (corriger la validation)</button>
+                <span className="muted small">Modifiable pendant 24 h après la validation.</span>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isStaff && isDepot && (
+        <div className="card action-card no-print">
+          <h3>Logistique Keemia</h3>
+          <div className="actions left">
+            {r.status === 'en_livraison' && <button className="btn primary" onClick={() => setModal('receive')}><ParcelIcon size={16} /> Réceptionner au dépôt</button>}
+            {r.status === 'terminee' && <span className="muted">Réceptionnée et intégrée au stock.</span>}
+            {r.status === 'terminee' && <button className="btn ghost" disabled={busy} onClick={stepBack}>↩ Revenir à l'étape précédente</button>}
+          </div>
+        </div>
+      )}
+
+      {isStaff && !isDepot && (
         <div className="card action-card no-print">
           <h3>Logistique Keemia</h3>
           <div className="actions left">
             {r.status === 'en_demande' && <button className="btn primary" disabled={busy} onClick={() => setStatus('en_preparation')}>✓ Prendre en compte</button>}
             {r.status === 'en_preparation' && r.has_delivery && <button className="btn primary" onClick={() => setModal('prepare')}>📦 Valider la préparation</button>}
             {r.status === 'en_preparation' && !r.has_delivery && <button className="btn primary" disabled={busy} onClick={() => setStatus('recuperee', 'Confirmer la récupération sur site ?')}>📦 Marquer comme récupérée</button>}
-            {r.status === 'preparee' && <button className="btn primary" disabled={busy} onClick={() => setStatus('livree', 'Confirmer la livraison ?')}>🚚 Marquer comme livrée</button>}
+            {r.status === 'preparee' && <button className="btn primary" disabled={busy} onClick={() => setModal('start')}>🚚 Lancer la livraison (régisseur + véhicule)</button>}
+            {r.status === 'en_livraison' && <button className="btn primary" onClick={() => setModal('deliver')}>✍️ Valider la livraison</button>}
+            {r.status === 'livree' && assign && <AddPhotosButton r={r} onDone={reload} />}
             {r.status === 'livree' && r.has_pickup && <button className="btn primary" disabled={busy} onClick={() => setStatus('recuperee', 'Confirmer la récupération sur site ?')}>📦 Marquer comme récupérée</button>}
             {r.status === 'livree' && !r.has_pickup && <button className="btn primary" disabled={busy} onClick={() => setStatus('terminee', 'Clôturer cette demande (pas de retour prévu) ?')}>✓ Clôturer</button>}
             {r.status === 'recuperee' && <button className="btn primary" onClick={() => setModal('return')}>🔍 Contrôler le retour</button>}
@@ -94,6 +132,9 @@ export default function RequestDetail() {
         </div>
       )}
 
+      {(isStaff || myDelivery) && <AssignmentCard a={assign} profiles={profiles} />}
+      <DeliveryProof proof={proof} />
+
       {change && (
         <div className="warn-box">
           <strong>Demande modifiée le {fmtDateTime(change.at)} par {personName(profiles[change.by])}</strong>
@@ -101,8 +142,14 @@ export default function RequestDetail() {
         </div>
       )}
 
+      {isDepot && (
+        <div className="card">
+          <h3><ParcelIcon /> Livraison au dépôt Keemia</h3>
+          <p>Arrivée prévue : <strong>{fmtDateTime(r.delivery_at)}</strong></p>
+        </div>
+      )}
       <div className="grid2">
-        {r.has_delivery && (
+        {!isDepot && r.has_delivery && (
           <div className="card">
             <h3><DeliveryIcon /> Livraison</h3>
             <p><strong>{fmtDateTime(r.delivery_at)}</strong></p>
@@ -111,7 +158,7 @@ export default function RequestDetail() {
             {r.delivery_comment && <p className="note">💬 {r.delivery_comment}</p>}
           </div>
         )}
-        {r.has_pickup && (
+        {!isDepot && r.has_pickup && (
           <div className="card">
             <h3><PickupIcon /> Récupération</h3>
             <p><strong>{fmtDateTime(r.pickup_at)}</strong></p>
@@ -125,7 +172,7 @@ export default function RequestDetail() {
       <div className="card">
         <h3>Matériel</h3>
         <table className="table">
-          <thead><tr><th></th><th>Article</th>{r.has_delivery && <th className="num">Livré</th>}{r.has_pickup && <th className="num">À récupérer</th>}<th>Détail</th></tr></thead>
+          <thead><tr><th></th><th>Article</th>{r.has_delivery && <th className="num">{isDepot ? 'Annoncé' : 'Livré'}</th>}{r.has_pickup && <th className="num">À récupérer</th>}<th>Détail</th></tr></thead>
           <tbody>
             {r.request_lines.map((l) => {
               const a = stock.byId[l.article_id] || { name_fr: '?', reference: '?', photos: [] }
@@ -133,7 +180,7 @@ export default function RequestDetail() {
               return (
                 <tr key={l.id} className={l.added_at_return ? 'row-added' : ''}>
                   <td><Thumb photos={u?.photos?.length ? u.photos : a.photos} size={40} /></td>
-                  <td><strong>{articleName(a)}</strong><div className="muted small">{u ? unitCode(a, u) : a.reference}</div>{l.comment && <div className="small">💬 {l.comment}</div>}</td>
+                  <td><strong>{articleName(a)}</strong><div className="muted small">{u ? unitCode(a, u) : a.individualized && !isDepot ? <>{a.reference} · <em>au choix de la logistique</em></> : a.reference}</div>{a.pending && <div><span className="tag-warn">Nouvel article à valider</span>{isStaff && <> <Link to={`/stock/${a.id}`}>Ouvrir la fiche</Link></>}</div>}{l.comment && <div className="small">💬 {l.comment}</div>}</td>
                   {r.has_delivery && <td className="num">{l.qty_delivery}</td>}
                   {r.has_pickup && <td className="num">{l.qty_pickup}</td>}
                   <td className="small"><LineDetail l={l} a={a} stock={stock} /></td>
@@ -148,10 +195,10 @@ export default function RequestDetail() {
 
       <div className="actions no-print">
         <button className="btn ghost" onClick={() => window.print()}>🖨 Imprimer / PDF</button>
-        <Link className="btn ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>
+        {!isDepot && !isRegisseur && <Link className="btn ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>}
         {editable && (isStaff || profile.role === 'client' || r.created_by === profile.id) && (
           <>
-            <Link className="btn primary" to={`/demandes/${r.id}/modifier`}>{r.status === 'reservation' ? 'Modifier / envoyer à Keemia' : 'Modifier'}</Link>
+            <Link className="btn primary" to={isDepot ? `/depot/${r.id}/modifier` : `/demandes/${r.id}/modifier`}>{r.status === 'reservation' ? 'Modifier / envoyer à Keemia' : 'Modifier'}</Link>
           </>
         )}
       </div>
@@ -161,9 +208,26 @@ export default function RequestDetail() {
           <h3>Annuler ou supprimer</h3>
           <p className="muted small">Annuler garde la demande dans l'historique (statut « Annulée »). Supprimer l'efface complètement. Dans les deux cas le matériel réservé est libéré.</p>
           <div className="actions left">
-            {canCancel && <button className="btn danger" disabled={busy} onClick={() => setStatus('annulee', `⚠️ Annuler la demande #${r.number} « ${r.title} » ?\n\nLe matériel réservé sera libéré et Keemia sera prévenu.`)}>Annuler la demande</button>}
+            {canCancel && <button className="btn danger" disabled={busy} onClick={() => setStatus('annulee', t('⚠️ Annuler la demande #{n} « {title} » ?\n\nLe matériel réservé sera libéré et Keemia sera prévenu.', { n: r.number, title: r.title }))}>Annuler la demande</button>}
             {canDelete && <button className="btn danger" disabled={busy} onClick={remove}>🗑 Supprimer définitivement</button>}
           </div>
+        </div>
+      )}
+
+      {!isRegisseur && !isDepot && (isStaff || quotes.length > 0) && (
+        <div className="card no-print">
+          <h3>💶 Devis</h3>
+          {quotes.length === 0 && <p className="muted small">Aucun devis pour cette demande.</p>}
+          <div className="list">
+            {quotes.map((qq) => (
+              <Link key={qq.id} to={`/devis/${qq.id}`} className="quote-row">
+                <span>Version {qq.version}</span>
+                <span className="status" style={{ background: QUOTE_STATUS[qq.status].color }}>{QUOTE_STATUS[qq.status].label}</span>
+                <strong>{fmtEur(qq.total_ht)} HT</strong>
+              </Link>
+            ))}
+          </div>
+          {isStaff && <div className="actions left"><Link className="btn" to={`/devis/nouveau?demande=${r.id}`}>+ Créer un devis</Link></div>}
         </div>
       )}
 
@@ -172,7 +236,7 @@ export default function RequestDetail() {
         <ul className="timeline">
           {events.map((e) => (
             <li key={e.id}>
-              <small className="muted">{fmtDateTime(e.created_at)} · {personName(profiles[e.user_id])}</small>
+              <small className="muted">{fmtDateTime(e.created_at)} · {e.user_id ? personName(profiles[e.user_id]) : 'Keemia'}</small>
               <div>{e.message}</div>
               {e.kind === 'retour' && e.data?.ecarts?.length > 0 && (
                 <ul className="small">
@@ -190,6 +254,9 @@ export default function RequestDetail() {
       </div>
 
       {modal === 'prepare' && <PrepareModal r={r} stock={stock} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
+      {modal === 'start' && <StartDeliveryModal r={r} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
+      {modal === 'deliver' && <ValidateDeliveryModal r={r} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
+      {modal === 'receive' && <ReceptionModal r={r} stock={stock} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
       {modal === 'return' && <ReturnModal r={r} stock={stock} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
       <button className="link no-print" onClick={() => nav(-1)}>← Retour</button>
     </div>
@@ -282,7 +349,7 @@ function PrepareModal({ r, stock, onClose, onDone }) {
         const total = a.individualized ? al.units.length : (+al.bon || 0) + (+al.moyen || 0) + (+al.mauvais || 0)
         return (
           <div key={l.id} className={'prep-line' + (total !== l.qty_delivery ? ' conflict' : '')}>
-            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · demandé : {l.qty_delivery} · sélectionné : {total}</div></div></div>
+            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · demandé : {l.qty_delivery} · sélectionné : {total}</div>{a.pending && <div className="warn-box small">Nouvel article proposé par le client : <Link to={`/stock/${a.id}`}>ouvre sa fiche</Link> pour le valider et indiquer le stock avant de préparer.</div>}</div></div>
             {a.individualized ? (
               <div className="unit-pick">
                 {a.units.filter((u) => (u.in_stock && u.state !== 'hs') || al.units.includes(u.id)).map((u) => (

@@ -3,14 +3,16 @@ import { supabase, q } from './supabase'
 
 // Charge tout le stock : articles, quantités, unités, photos
 export async function loadStock() {
-  const [articles, stock, units, photos] = await Promise.all([
+  const [articles, stock, units, photos, links] = await Promise.all([
     q(supabase.from('articles').select('*').eq('active', true).order('category').order('subcategory').order('name_fr')),
     q(supabase.from('article_stock').select('*')),
     q(supabase.from('article_units').select('*').eq('active', true).order('num')),
     q(supabase.from('photos').select('*').order('position')),
+    supabase.from('article_links').select('*').then((r) => r.data || []),
   ])
   const byId = {}
-  for (const a of articles) byId[a.id] = { ...a, stock: { good: 0, medium: 0, bad: 0, hs: 0 }, units: [], photos: [] }
+  for (const a of articles) byId[a.id] = { ...a, stock: { good: 0, medium: 0, bad: 0, hs: 0 }, units: [], photos: [], links: [] }
+  for (const l of links) if (byId[l.article_id] && byId[l.linked_id]) byId[l.article_id].links.push(l)
   for (const s of stock) if (byId[s.article_id]) byId[s.article_id].stock = s
   for (const u of units) if (byId[u.article_id]) byId[u.article_id].units.push({ ...u, photos: [] })
   const unitById = {}
@@ -29,7 +31,7 @@ export async function loadStock() {
 export function useStock() {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
-  const reload = useCallback(() => loadStock().then(setData).catch((e) => setError(e.message)), [])
+  const reload = useCallback(() => loadStock().then((d) => { setData(d); return d }).catch((e) => setError(e.message)), [])
   useEffect(() => { reload() }, [reload])
   return { data, error, reload }
 }

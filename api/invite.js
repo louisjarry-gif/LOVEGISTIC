@@ -17,7 +17,7 @@ export default async function handler(req, res) {
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {}
   const email = String(body.email || '').trim().toLowerCase()
-  const role = ['admin', 'client', 'logistique'].includes(body.role) ? body.role : null
+  const role = ['admin', 'client', 'logistique', 'regisseur'].includes(body.role) ? body.role : null
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !role) return res.status(400).json({ error: 'Email ou profil invalide' })
 
   const origin = req.headers.origin || `https://${req.headers.host}`

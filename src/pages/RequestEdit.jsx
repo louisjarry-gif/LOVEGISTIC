@@ -8,6 +8,10 @@ import { articleName, toLocalInput, fromLocalInput, unitCode, STATUS } from '../
 import { Field, ErrorBox, Loading, Thumb, StatusBadge } from '../components/ui.jsx'
 import SitePicker from '../components/SitePicker.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
+import UnitPicker from '../components/UnitPicker.jsx'
+import ProposeArticle from '../components/ProposeArticle.jsx'
+import { linkedFor } from '../lib/addArticle.js'
+import { useAuth } from '../lib/auth.jsx'
 
 const EMPTY = {
   title: '', period_mode: 'periode', has_delivery: true, has_pickup: true,
@@ -20,7 +24,11 @@ export default function RequestEdit() {
   const [params] = useSearchParams()
   const fromId = params.get('from')
   const nav = useNavigate()
-  const { data: stock } = useStock()
+  const { data: stock, reload: reloadStock } = useStock()
+  const { isStaff, profile } = useAuth()
+  const [picking, setPicking] = useState(null)
+  const [proposing, setProposing] = useState(false)
+  const [suggest, setSuggest] = useState([])
   const cartLines = useCart()
   const [sites, setSites] = useState(null)
   const [h, setH] = useState(EMPTY)
@@ -77,9 +85,29 @@ export default function RequestEdit() {
     if (editingCart) syncCart(next)
   }
   function addArticle(a) {
-    const next = mergeLines([...lines, { article_id: a.id, unit_id: null, qty_delivery: 1, qty_pickup: h.has_pickup ? 1 : 0, comment: '' }])
+    if (a.individualized && a.units.length > 0) { setPicking(a); return }
+    addLines(a, [{ unit_id: null, qty: 1 }])
+  }
+  // Ajoute les lignes choisies + articles associés automatiques ; garde les suggestions à proposer
+  function addLines(a, picks) {
+    const mk = (article_id, unit_id, qty) => ({ article_id, unit_id, qty_delivery: qty, qty_pickup: h.has_pickup ? qty : 0, comment: '' })
+    const added = picks.map((p) => mk(a.id, p.unit_id, p.qty))
+    const total = picks.reduce((n, p) => n + p.qty, 0)
+    const { auto, suggest: sug } = linkedFor(stock, a, total)
+    for (const x of auto) added.push(mk(x.article.id, null, x.qty))
+    const next = mergeLines([...lines.filter((l) => !(l.unit_id && added.some((n) => n.unit_id === l.unit_id))), ...added])
     setLines(next)
     if (editingCart) syncCart(next)
+    setSuggest(sug.filter((x) => !next.some((l) => l.article_id === x.article.id)))
+  }
+  async function proposed(id) {
+    setProposing(false)
+    const fresh = await reloadStock()
+    const a = fresh?.byId?.[id]
+    const next = mergeLines([...lines, { article_id: id, unit_id: null, qty_delivery: 1, qty_pickup: h.has_pickup ? 1 : 0, comment: '' }])
+    setLines(next)
+    if (editingCart) syncCart(next)
+    if (!a) setError(null)
   }
 
   const payloadLines = useMemo(() => (lines || []).map((l) => ({
@@ -228,7 +256,8 @@ export default function RequestEdit() {
                 <Thumb photos={u?.photos?.length ? u.photos : a.photos} size={48} />
                 <div className="grow">
                   <strong>{articleName(a)}</strong>
-                  <div className="muted small">{u ? unitCode(a, u) : a.reference} · {a.total} en stock</div>
+                  <div className="muted small">{u ? unitCode(a, u) : a.individualized ? <>{a.reference} · <em>références choisies par la logistique</em></> : a.reference} · {a.total} en stock</div>
+                  {a.pending && <span className="tag-warn">Nouvel article proposé, à valider par Keemia</span>}
                   {c && (
                     <div className="conflict-msg">
                       {c.unit_id ? 'Cette référence est déjà prise ou indisponible sur la période.' : `Disponible sur la période : ${c.available} (demandé : ${c.requested}).`}
@@ -247,8 +276,24 @@ export default function RequestEdit() {
             )
           })}
         </div>
-        <ArticleSearch stock={stock} onPick={addArticle} />
+        {suggest.length > 0 && (
+          <div className="linked-box">
+            <p className="small muted">Souvent pris avec :</p>
+            {suggest.map((x) => (
+              <div key={x.article.id} className="linked-row">
+                <Thumb photos={x.article.photos} size={36} />
+                <span className="grow">{articleName(x.article)}</span>
+                <button type="button" className="btn small" onClick={() => { addLines(x.article, [{ unit_id: null, qty: x.qty }]); setSuggest((s) => s.filter((y) => y.article.id !== x.article.id)) }}>+ {x.qty}</button>
+              </div>
+            ))}
+            <button type="button" className="link small" onClick={() => setSuggest([])}>Non merci</button>
+          </div>
+        )}
+        <ArticleSearch stock={stock} onPick={addArticle} filter={(a) => !a.pending || isStaff || a.proposed_by === profile.id} />
+        <button type="button" className="link small propose-link" onClick={() => setProposing(true)}>+ L'article n'existe pas dans le stock ? Proposer un nouvel article</button>
       </div>
+      {picking && <UnitPicker a={picking} taken={lines.filter((l) => l.unit_id).map((l) => l.unit_id)} onClose={() => setPicking(null)} onDone={(picks) => { addLines(picking, picks); setPicking(null) }} />}
+      {proposing && <ProposeArticle onClose={() => setProposing(false)} onCreated={proposed} />}
 
       <div className="card">
         <Field label="Commentaires généraux"><textarea rows={3} value={h.comments} onChange={(e) => set('comments', e.target.value)} /></Field>

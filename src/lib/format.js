@@ -1,14 +1,18 @@
+import { currentLang, currentLocale } from './i18n.jsx'
 export const STATUS = {
   reservation: { label: 'Pré-réservation', color: '#7c3aed' },
   en_demande: { label: 'En demande', color: '#d97706' },
   en_preparation: { label: 'En préparation', color: '#2563eb' },
   preparee: { label: 'En attente de livraison', color: '#0891b2' },
+  en_livraison: { label: 'En cours de livraison', color: '#0d9488' },
   livree: { label: 'Livrée', color: '#059669' },
   recuperee: { label: 'Récupérée, retour à contrôler', color: '#65a30d' },
   terminee: { label: 'Terminée', color: '#6b7280' },
   annulee: { label: 'Annulée', color: '#9ca3af' },
 }
-export const ACTIVE_STATUSES = ['reservation', 'en_demande', 'en_preparation', 'preparee', 'livree', 'recuperee']
+export const ACTIVE_STATUSES = ['reservation', 'en_demande', 'en_preparation', 'preparee', 'en_livraison', 'livree', 'recuperee']
+// Libellé du statut selon le type de demande (livraison au dépôt : « Réceptionnée »)
+export const statusInfo = (status, kind) => (kind === 'depot' && status === 'terminee' ? { label: 'Réceptionnée', color: '#059669' } : STATUS[status] || { label: status, color: '#999' })
 export const PAST_STATUSES = ['terminee', 'annulee']
 
 export const STATES = [
@@ -19,12 +23,30 @@ export const STATES = [
 ]
 export const stateLabel = (k) => STATES.find((s) => s.key === k)?.label || k
 
-export const ROLES = { admin: 'Administrateur', client: 'Client (SuperBock)', logistique: 'Logistique (Keemia)' }
+export const ROLES = { admin: 'Administrateur', client: 'Client (SuperBock)', logistique: 'Logistique (Keemia)', regisseur: 'Régisseur (Keemia)' }
 
-const dtf = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' })
-const df = new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Paris' })
-export const fmtDateTime = (d) => (d ? dtf.format(new Date(d)) : '—')
-export const fmtDate = (d) => (d ? df.format(new Date(d)) : '—')
+export const QUOTE_CATS = { gestion: 'Gestion', transport: 'Transport', rh: 'RH', autre: 'Autre' }
+export const QUOTE_STATUS = {
+  brouillon: { label: 'Brouillon', color: '#9ca3af' },
+  a_valider_sb: { label: 'À valider par Super Bock', color: '#d97706' },
+  validee: { label: 'Validé', color: '#059669' },
+  refusee: { label: 'Refusé', color: '#dc2626' },
+  remplacee: { label: 'Remplacé par une nouvelle version', color: '#6b7280' },
+}
+const eur = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' })
+export const fmtEur = (n) => eur.format(+n || 0)
+
+const fmts = {}
+function fmt(kind) {
+  const loc = currentLocale()
+  const k = kind + loc
+  if (!fmts[k]) fmts[k] = new Intl.DateTimeFormat(loc, kind === 'dt'
+    ? { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' }
+    : { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Paris' })
+  return fmts[k]
+}
+export const fmtDateTime = (d) => (d ? fmt('dt').format(new Date(d)) : '—')
+export const fmtDate = (d) => (d ? fmt('d').format(new Date(d)) : '—')
 
 // Valeur pour <input type="datetime-local"> en heure de Paris
 export function toLocalInput(d) {
@@ -45,7 +67,7 @@ export function fromLocalInput(v) {
 export const personName = (p) => (p ? [p.first_name, p.last_name].filter(Boolean).join(' ') || p.email : '—')
 
 // Nom de l'article dans la langue choisie
-export const articleName = (a, lang = 'fr') => (a ? a[`name_${lang}`] || a.name_fr || a.name_en : '')
+export const articleName = (a, lang = currentLang()) => (a ? a[`name_${lang}`] || a.name_fr || a.name_en : '')
 export const unitCode = (a, u) => `${a.reference}-${String(u.num).padStart(3, '0')}`
 
 export const normalize = (s) => (s || '').toString().normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -61,4 +83,4 @@ export const CATEGORIES = {
   SIGN: { fr: 'Signalétique', en: 'Signs', pt: 'Sinalética' },
   TECH: { fr: 'Technique', en: 'Tech', pt: 'Técnica' },
 }
-export const catLabel = (c, lang = 'fr') => CATEGORIES[c]?.[lang] || c
+export const catLabel = (c, lang = currentLang()) => CATEGORIES[c]?.[lang] || c
