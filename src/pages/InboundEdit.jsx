@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useLocation } from 'react-router-dom'
+import DateTimePicker from '../components/DateTimePicker.jsx'
+import { t } from '../lib/i18n.jsx'
 import { supabase, q, humanError } from '../lib/supabase'
 import { useStock } from '../lib/data'
 import { useAuth } from '../lib/auth.jsx'
@@ -13,10 +15,13 @@ import { ParcelIcon } from '../components/Icons.jsx'
 export default function InboundEdit() {
   const { id } = useParams()
   const nav = useNavigate()
+  const location = useLocation()
+  const restock = location.state?.restock
   const { isStaff, profile } = useAuth()
   const { data: stock, reload } = useStock()
-  const [h, setH] = useState({ title: '', delivery_at: '', comments: '' })
-  const [lines, setLines] = useState([])
+  const [h, setH] = useState({ title: '', delivery_at: '', comments: '', parcels: '', pallets: '', total_weight_kg: '' })
+  const [titleTouched, setTitleTouched] = useState(false)
+  const [lines, setLines] = useState(() => (restock || []).map((x) => ({ article_id: x.article_id, qty_delivery: x.qty, comment: '' })))
   const [existing, setExisting] = useState(null)
   const [proposing, setProposing] = useState(false)
   const [error, setError] = useState(null)
@@ -26,7 +31,8 @@ export default function InboundEdit() {
     if (!id) return
     q(supabase.from('requests').select('*, request_lines(*)').eq('id', id).single()).then((r) => {
       setExisting(r)
-      setH({ title: r.title, delivery_at: toLocalInput(r.delivery_at), comments: r.comments || '' })
+      setH({ title: r.title, delivery_at: toLocalInput(r.delivery_at), comments: r.comments || '', parcels: r.parcels ?? '', pallets: r.pallets ?? '', total_weight_kg: r.total_weight_kg ?? '' })
+      setTitleTouched(true)
       setLines(r.request_lines.sort((a, b) => a.position - b.position).map((l) => ({ article_id: l.article_id, qty_delivery: l.qty_delivery, comment: l.comment || '' })))
     }).catch((e) => setError(e.message))
   }, [id])
@@ -40,13 +46,26 @@ export default function InboundEdit() {
     add(newId)
   }
 
+  // Titre proposé : « Livraison » + 1er article (+ « & + » s'il y en a d'autres) + date d'arrivée
+  const autoTitle = (() => {
+    const a = stock && lines[0] && stock.byId[lines[0].article_id]
+    const parts = [t('Livraison')]
+    if (a) parts.push(articleName(a) + (lines.length > 1 ? ' & +' : ''))
+    const m = h.delivery_at.match(/^(\d{4})-(\d{2})-(\d{2})/)
+    if (m) parts.push(`${m[3]}/${m[2]}/${m[1]}`)
+    return parts.join(' · ')
+  })()
+  const title = titleTouched ? h.title : autoTitle
+
   async function save() {
-    if (!h.title.trim()) return setError('Donne un titre (ex. : arrivage PLV été).')
+    const num = (v) => (v === '' || v == null ? null : +String(v).replace(',', '.'))
+    const head = { ...h, title, parcels: num(h.parcels), pallets: num(h.pallets), total_weight_kg: num(h.total_weight_kg) }
+    if (!title.trim()) return setError('Donne un titre (ex. : arrivage PLV été).')
     if (!h.delivery_at) return setError('Indique la date d\'arrivée prévue au dépôt.')
     const payload = lines.filter((l) => +l.qty_delivery > 0).map((l) => ({ ...l, qty_delivery: +l.qty_delivery }))
     if (!payload.length) return setError('Ajoute au moins un article.')
     setBusy(true); setError(null)
-    const { data, error } = await supabase.rpc('save_inbound', { p_id: id || null, p_header: { ...h, delivery_at: fromLocalInput(h.delivery_at) }, p_lines: payload })
+    const { data, error } = await supabase.rpc('save_inbound', { p_id: id || null, p_header: { ...head, delivery_at: fromLocalInput(h.delivery_at) }, p_lines: payload })
     setBusy(false)
     if (error) setError(humanError(error)); else nav('/demandes/' + data)
   }
@@ -56,11 +75,17 @@ export default function InboundEdit() {
   return (
     <div className="page narrow">
       <h1><ParcelIcon size={24} /> {id ? `Modifier la livraison au dépôt #${existing.number}` : 'Annoncer une livraison au dépôt Keemia'}</h1>
+      {restock && <div className="info-box">Ta demande « {location.state.forTitle} » est enregistrée. Indique ici quand le matériel manquant arrivera au dépôt.</div>}
       <p className="muted">Préviens Keemia du matériel qui va arriver au dépôt. À la réception, Keemia contrôle et l'intègre au stock, et tu es notifié.</p>
       <ErrorBox error={error} />
       <div className="card">
-        <Field label="Titre" required><input value={h.title} onChange={(e) => setH({ ...h, title: e.target.value })} placeholder="Ex. : Arrivage PLV été 2027" /></Field>
-        <Field label="Arrivée prévue au dépôt" required><input type="datetime-local" value={h.delivery_at} onChange={(e) => setH({ ...h, delivery_at: e.target.value })} /></Field>
+        <Field label="Arrivée prévue au dépôt" required><DateTimePicker value={h.delivery_at} onChange={(v) => setH({ ...h, delivery_at: v })} /></Field>
+        <Field label="Titre" required hint={titleTouched ? null : 'Rempli automatiquement, modifiable'}><input value={title} onChange={(e) => { setTitleTouched(true); setH({ ...h, title: e.target.value }) }} /></Field>
+        <div className="row3">
+          <Field label="Nombre de colis"><input type="number" min="0" inputMode="numeric" value={h.parcels} onChange={(e) => setH({ ...h, parcels: e.target.value })} /></Field>
+          <Field label="Nombre de palettes"><input type="number" min="0" inputMode="numeric" value={h.pallets} onChange={(e) => setH({ ...h, pallets: e.target.value })} /></Field>
+          <Field label="Poids total (kg)"><input inputMode="decimal" value={h.total_weight_kg} onChange={(e) => setH({ ...h, total_weight_kg: e.target.value })} /></Field>
+        </div>
       </div>
       <div className="card">
         <h3>Matériel livré</h3>
@@ -88,7 +113,7 @@ export default function InboundEdit() {
         <button type="button" className="link small propose-link" onClick={() => setProposing(true)}>+ Nouvel article, pas encore dans le stock ? Créer sa fiche</button>
       </div>
       <div className="card">
-        <Field label="Commentaires (transporteur, nombre de colis, contact…)"><textarea rows={3} value={h.comments} onChange={(e) => setH({ ...h, comments: e.target.value })} /></Field>
+        <Field label="Commentaires (transporteur, contact…)"><textarea rows={3} value={h.comments} onChange={(e) => setH({ ...h, comments: e.target.value })} /></Field>
       </div>
       <div className="actions sticky-actions">
         <button className="btn ghost" onClick={() => nav(-1)}>Annuler</button>

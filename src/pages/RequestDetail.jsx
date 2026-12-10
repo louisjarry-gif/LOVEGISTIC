@@ -38,6 +38,18 @@ export default function RequestDetail() {
   const myDelivery = isRegisseur && assign?.regisseur_id === profile.id
   const within24h = assign?.delivered_at && Date.now() - new Date(assign.delivered_at).getTime() < 864e5
 
+  // Matériel pas encore disponible au dépôt (bloque la préparation)
+  const missing = (isStaff && !isDepot && r.has_delivery && ['en_demande', 'en_preparation'].includes(r.status))
+    ? r.request_lines.filter((l) => l.qty_delivery > 0 && !l.added_at_return).map((l) => {
+      const a = stock.byId[l.article_id]
+      if (!a) return null
+      if (a.pending) return { a, text: 'nouvel article à valider' }
+      if (l.unit_id) { const u = stock.unitById[l.unit_id]; return u && !u.in_stock ? { a, text: unitCode(a, u) + ' : déjà sortie' } : null }
+      const avail = a.individualized ? a.units.filter((u) => u.in_stock && u.state !== 'hs').length : a.total
+      return avail < l.qty_delivery ? { a, text: `${avail} / ${l.qty_delivery}` } : null
+    }).filter(Boolean)
+    : []
+
   async function setStatus(status, confirmMsg) {
     if (confirmMsg && !confirmT(confirmMsg)) return
     setBusy(true); setError(null)
@@ -82,6 +94,13 @@ export default function RequestDetail() {
       <RequestSteps status={r.status} hasDelivery={r.has_delivery} kind={r.kind} />
       <ErrorBox error={error} />
 
+      {missing.length > 0 && (
+        <div className="warn-box no-print">
+          <strong>⏳ Matériel pas encore réapprovisionné</strong> (la préparation est bloquée tant qu'il manque) :
+          <ul>{missing.map((m, i) => <li key={i}>{articleName(m.a)} <span className="muted small">{m.a.reference}</span> · {m.text}</li>)}</ul>
+        </div>
+      )}
+
       {/* Actions logistique */}
       {myDelivery && (
         <div className="card action-card no-print">
@@ -115,7 +134,7 @@ export default function RequestDetail() {
           <h3>Logistique Keemia</h3>
           <div className="actions left">
             {r.status === 'en_demande' && <button className="btn primary" disabled={busy} onClick={() => setStatus('en_preparation')}>✓ Prendre en compte</button>}
-            {r.status === 'en_preparation' && r.has_delivery && <button className="btn primary" onClick={() => setModal('prepare')}>📦 Valider la préparation</button>}
+            {r.status === 'en_preparation' && r.has_delivery && <button className="btn primary" disabled={missing.length > 0} title={missing.length ? 'Matériel pas encore réapprovisionné' : ''} onClick={() => setModal('prepare')}>📦 Valider la préparation</button>}
             {r.status === 'en_preparation' && !r.has_delivery && <button className="btn primary" disabled={busy} onClick={() => setStatus('recuperee', 'Confirmer la récupération sur site ?')}>📦 Marquer comme récupérée</button>}
             {r.status === 'preparee' && <button className="btn primary" disabled={busy} onClick={() => setModal('start')}>🚚 Lancer la livraison (régisseur + véhicule)</button>}
             {r.status === 'en_livraison' && <button className="btn primary" onClick={() => setModal('deliver')}>✍️ Valider la livraison</button>}
@@ -180,7 +199,7 @@ export default function RequestDetail() {
               return (
                 <tr key={l.id} className={l.added_at_return ? 'row-added' : ''}>
                   <td><Thumb photos={u?.photos?.length ? u.photos : a.photos} size={40} /></td>
-                  <td><strong>{articleName(a)}</strong><div className="muted small">{u ? unitCode(a, u) : a.individualized && !isDepot ? <>{a.reference} · <em>au choix de la logistique</em></> : a.reference}</div>{a.pending && <div><span className="tag-warn">Nouvel article à valider</span>{isStaff && <> <Link to={`/stock/${a.id}`}>Ouvrir la fiche</Link></>}</div>}{l.comment && <div className="small">💬 {l.comment}</div>}</td>
+                  <td>{a.pending && isStaff && <Link className="btn small warn float-right" to={`/stock/${a.id}`}>À valider</Link>}<strong>{articleName(a)}</strong><div className="muted small">{u ? unitCode(a, u) : a.individualized && !isDepot ? <>{a.reference} · <em>au choix de la logistique</em></> : a.reference}</div>{a.pending && <div><span className="tag-warn">Nouvel article à valider</span></div>}{l.comment && <div className="small">💬 {l.comment}</div>}</td>
                   {r.has_delivery && <td className="num">{l.qty_delivery}</td>}
                   {r.has_pickup && <td className="num">{l.qty_pickup}</td>}
                   <td className="small"><LineDetail l={l} a={a} stock={stock} /></td>
@@ -349,7 +368,7 @@ function PrepareModal({ r, stock, onClose, onDone }) {
         const total = a.individualized ? al.units.length : (+al.bon || 0) + (+al.moyen || 0) + (+al.mauvais || 0)
         return (
           <div key={l.id} className={'prep-line' + (total !== l.qty_delivery ? ' conflict' : '')}>
-            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · demandé : {l.qty_delivery} · sélectionné : {total}</div>{a.pending && <div className="warn-box small">Nouvel article proposé par le client : <Link to={`/stock/${a.id}`}>ouvre sa fiche</Link> pour le valider et indiquer le stock avant de préparer.</div>}</div></div>
+            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · demandé : {l.qty_delivery} · sélectionné : {total}</div>{a.pending && <div className="warn-box small">Nouvel article proposé par le client : valide-le et indique le stock avant de préparer.</div>}</div>{a.pending && <Link className="btn small warn" to={`/stock/${a.id}`}>À valider</Link>}</div>
             {a.individualized ? (
               <div className="unit-pick">
                 {a.units.filter((u) => (u.in_stock && u.state !== 'hs') || al.units.includes(u.id)).map((u) => (

@@ -8,6 +8,8 @@ import { loadProfiles } from '../lib/data'
 import { confirmT } from '../lib/i18n.jsx'
 import { Loading, ErrorBox, Field } from '../components/ui.jsx'
 import Logo from '../components/Logo.jsx'
+import SignaturePad from '../components/SignaturePad.jsx'
+import { uploadBlob } from '../lib/upload'
 
 const CAT_KEYS = Object.keys(QUOTE_CATS)
 
@@ -37,6 +39,8 @@ export default function QuoteEdit() {
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const [comment, setComment] = useState('')
+  const [sig, setSig] = useState(null)
+  const [signer, setSigner] = useState('')
 
   useEffect(() => {
     if (!data) return
@@ -75,6 +79,18 @@ export default function QuoteEdit() {
     const { error } = await supabase.rpc(name, args)
     setBusy(false)
     if (error) setError(humanError(error)); else reload()
+  }
+  // Validation Super Bock avec signature manuscrite
+  async function accept() {
+    if (!sig) return setError('La signature est obligatoire pour valider le devis.')
+    if (!confirmT('Valider ce devis ?')) return
+    setBusy(true); setError(null)
+    try {
+      const url = await uploadBlob(sig, `quotes/${quote.id}`)
+      const { error } = await supabase.rpc('answer_quote', { p_id: quote.id, p_accept: true, p_comment: comment, p_signature_url: url, p_signer: signer })
+      if (error) throw error
+      reload()
+    } catch (err) { setError(humanError(err)) } finally { setBusy(false) }
   }
   async function del() {
     if (!confirmT('Supprimer ce brouillon de devis ?')) return
@@ -132,10 +148,20 @@ export default function QuoteEdit() {
         <div className="card action-card no-print">
           <h3>Validation Super Bock</h3>
           <Field label="Commentaire (facultatif)"><input value={comment} onChange={(e) => setComment(e.target.value)} /></Field>
+          <Field label="Nom du signataire"><input value={signer} onChange={(e) => setSigner(e.target.value)} placeholder={personName(profile)} /></Field>
+          <SignaturePad onChange={setSig} label="Signature (obligatoire pour valider)" />
           <div className="actions left">
-            <button className="btn primary" disabled={busy} onClick={() => rpc('answer_quote', { p_id: quote.id, p_accept: true, p_comment: comment }, 'Valider ce devis ?')}>✓ Valider le devis</button>
+            <button className="btn primary" disabled={busy} onClick={accept}>✍️ Signer et valider le devis</button>
             <button className="btn danger" disabled={busy} onClick={() => rpc('answer_quote', { p_id: quote.id, p_accept: false, p_comment: comment }, 'Refuser ce devis ?')}>Refuser</button>
           </div>
+        </div>
+      )}
+
+      {quote?.sb_signature_url && (
+        <div className="card sign-card">
+          <h3>✍️ Bon pour accord Super Bock</h3>
+          <img className="signature-img" src={quote.sb_signature_url} alt="Signature" />
+          <p className="small muted">Signé par {quote.sb_signer || personName(profiles[quote.sb_validated_by])} le {fmtDateTime(quote.sb_validated_at)}{quote.sb_signer && ` (compte : ${personName(profiles[quote.sb_validated_by])})`}</p>
         </div>
       )}
 

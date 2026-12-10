@@ -49,7 +49,7 @@ export default function Catalogue() {
     <div className="page">
       <section className="hero">
         <div>
-          <h1>Le stock <em>Super Bock</em></h1>
+          <h1><em>Super Bock</em> - Stock Keemia</h1>
           <p>Consulte le matériel disponible et prépare tes demandes de livraison et de récupération.</p>
         </div>
         <LangSwitch />

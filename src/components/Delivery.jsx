@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { supabase, q, humanError } from '../lib/supabase'
 import { uploadPhoto, uploadBlob } from '../lib/upload'
 import { articleName, fmtDateTime, personName, STATES, stateLabel } from '../lib/format'
@@ -84,8 +85,8 @@ export function ValidateDeliveryModal({ r, onClose, onDone }) {
     <Modal title="Valider la livraison" onClose={onClose}>
       <ErrorBox error={error} />
       <Field label="Nom de la personne qui réceptionne"><input value={signer} onChange={(e) => setSigner(e.target.value)} /></Field>
-      <Field label="Signature" required><SignaturePad onChange={setSig} /></Field>
-      <label className="btn small">📷 Photos (facultatif) · {files.length}<input type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => setFiles([...files, ...e.target.files])} /></label>
+      <SignaturePad onChange={setSig} required />
+      <label className="btn small">📷 Photos (facultatif) · {files.length}<input type="file" accept="image/*" multiple hidden onChange={(e) => setFiles([...files, ...e.target.files])} /></label>
       <Field label="Remarque (facultatif)"><textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       <div className="actions">
         <button className="btn ghost" onClick={onClose}>Annuler</button>
@@ -111,7 +112,7 @@ export function AddPhotosButton({ r, onDone }) {
   }
   return (
     <>
-      <label className="btn">{busy ? 'Envoi…' : '📷 Ajouter des photos'}<input type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => add([...e.target.files])} /></label>
+      <label className="btn">{busy ? 'Envoi…' : '📷 Ajouter des photos'}<input type="file" accept="image/*" multiple hidden onChange={(e) => add([...e.target.files])} /></label>
       <ErrorBox error={error} />
     </>
   )
@@ -171,7 +172,7 @@ export function ReceptionModal({ r, stock, onClose, onDone }) {
         const total = STATES.reduce((n, s) => n + (+v[s.key] || 0), 0)
         return (
           <div key={l.id} className={'prep-line' + (total !== l.qty_delivery ? ' conflict' : '')}>
-            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong>{a.pending && <span className="tag-warn">Nouvelle référence</span>}<div className="muted small">{a.reference} · annoncé : {l.qty_delivery} · reçu : {total}</div></div></div>
+            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong>{a.pending && <span className="tag-warn">Nouvelle référence</span>}<div className="muted small">{a.reference} · annoncé : {l.qty_delivery} · reçu : {total}</div></div>{a.pending && <Link className="btn small warn" to={`/stock/${a.id}`}>À valider</Link>}</div>
             <div className="state-inputs">
               {STATES.map((s) => (
                 <label key={s.key}>{stateLabel(s.key)}<input type="number" min="0" value={v[s.key]} onChange={(e) => setRec({ ...rec, [l.id]: { ...v, [s.key]: e.target.value } })} /></label>

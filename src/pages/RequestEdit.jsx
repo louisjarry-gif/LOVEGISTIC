@@ -5,9 +5,11 @@ import { supabase, q, humanError } from '../lib/supabase'
 import { useStock, loadSites } from '../lib/data'
 import { cart, useCart } from '../lib/cart'
 import { articleName, toLocalInput, fromLocalInput, unitCode, STATUS } from '../lib/format'
-import { Field, ErrorBox, Loading, Thumb, StatusBadge } from '../components/ui.jsx'
+import { Field, ErrorBox, Loading, Thumb, StatusBadge, Modal } from '../components/ui.jsx'
+import { confirmT } from '../lib/i18n.jsx'
 import SitePicker from '../components/SitePicker.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
+import DateTimePicker from '../components/DateTimePicker.jsx'
 import UnitPicker from '../components/UnitPicker.jsx'
 import ProposeArticle from '../components/ProposeArticle.jsx'
 import { linkedFor } from '../lib/addArticle.js'
@@ -38,6 +40,7 @@ export default function RequestEdit() {
   const [conflicts, setConflicts] = useState([])
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [short, setShort] = useState(null)
 
   const reloadSites = useCallback(() => loadSites().then(setSites), [])
   useEffect(() => { reloadSites() }, [reloadSites])
@@ -118,6 +121,7 @@ export default function RequestEdit() {
 
   const header = useMemo(() => ({
     ...h,
+    period_mode: h.has_delivery && h.has_pickup ? 'periode' : 'ponctuelle',
     delivery_at: h.has_delivery ? fromLocalInput(h.delivery_at) : null,
     pickup_at: h.has_pickup ? fromLocalInput(h.pickup_at) : null,
     delivery_site_id: h.has_delivery ? h.delivery_site_id : null,
@@ -143,25 +147,47 @@ export default function RequestEdit() {
     if (payloadLines.length === 0) return 'Ajoute au moins un article.'
     if (h.has_delivery && !header.delivery_site_id) return 'Choisis le site de livraison.'
     if (h.has_pickup && !header.pickup_site_id) return 'Choisis le site de récupération.'
-    if (submit || h.period_mode === 'periode') {
-      if (h.has_delivery && !header.delivery_at) return 'Indique la date et l\'heure de livraison.'
-      if (h.has_pickup && h.period_mode === 'periode' && !header.pickup_at) return 'Indique la date et l\'heure de récupération (ou choisis « ponctuelle »).'
-      if (!h.has_delivery && h.has_pickup && !header.pickup_at) return 'Indique la date et l\'heure de récupération.'
-    }
+    if (h.has_delivery && !header.delivery_at) return 'Indique la date et l\'heure de livraison.'
+    if (h.has_pickup && !header.pickup_at) return 'Indique la date et l\'heure de récupération.'
     if (header.delivery_at && header.pickup_at && header.pickup_at < header.delivery_at) return 'La récupération doit être après la livraison.'
-    if (conflicts.length > 0) return 'Certains articles ne sont pas disponibles sur la période : voir les conflits en rouge.'
     return null
   }
 
-  async function save(submit) {
+  // Articles manquants : réservations en conflit + nouveaux articles pas encore validés
+  function shortages() {
+    const out = []
+    for (const c of conflicts) {
+      const a = stock.byId[c.article_id]
+      if (!a) continue
+      const u = c.unit_id ? stock.unitById[c.unit_id] : null
+      out.push({ article: a, unit: u, missing: c.unit_id ? 1 : Math.max(1, (c.requested || 0) - Math.max(0, c.available || 0)) })
+    }
+    for (const l of payloadLines) {
+      const a = stock.byId[l.article_id]
+      if (a?.pending && !out.some((x) => x.article.id === a.id)) out.push({ article: a, unit: null, missing: l.qty_delivery || l.qty_pickup, isNew: true })
+    }
+    return out
+  }
+
+  async function save(submit, opts = {}) {
     const v = validate(submit)
     if (v) { setError(v); window.scrollTo({ top: 0, behavior: 'smooth' }); return }
+    const miss = h.has_delivery ? shortages() : []
+    if (miss.length && !opts.force) { setShort({ submit, list: miss }); return }
     setBusy(true); setError(null)
     const { data, error } = await supabase.rpc('save_request', { p_id: id || null, p_header: header, p_lines: payloadLines, p_submit: submit })
     setBusy(false)
-    if (error) { setError(humanError(error)); window.scrollTo({ top: 0, behavior: 'smooth' }); return }
+    if (error) { setShort(null); setError(humanError(error)); window.scrollTo({ top: 0, behavior: 'smooth' }); return }
     if (editingCart) cart.clear()
-    nav('/demandes/' + data)
+    if (opts.restock) {
+      nav('/depot/nouvelle', { state: { restock: miss.filter((x) => !x.unit).map((x) => ({ article_id: x.article.id, qty: x.missing })), forTitle: h.title, forDate: h.delivery_at } })
+    } else nav('/demandes/' + data)
+  }
+
+  function discard() {
+    if (!confirmT('Supprimer cette demande ? Tout le matériel sélectionné sera retiré.')) return
+    cart.clear()
+    nav('/superbock')
   }
 
   if (!stock || !sites || !lines) return <div className="page"><ErrorBox error={error} /><Loading /></div>
@@ -192,14 +218,7 @@ export default function RequestEdit() {
           <label className="check"><input type="checkbox" checked={h.has_delivery} onChange={(e) => set('has_delivery', e.target.checked)} /> <DeliveryIcon /> Livraison</label>
           <label className="check"><input type="checkbox" checked={h.has_pickup} onChange={(e) => set('has_pickup', e.target.checked)} /> <PickupIcon /> Récupération</label>
         </div>
-        <div className="segmented">
-          <button type="button" className={h.period_mode === 'periode' ? 'active' : ''} onClick={() => set('period_mode', 'periode')}>
-            Période connue<small>Le matériel est réservé entre la livraison et la récupération</small>
-          </button>
-          <button type="button" className={h.period_mode === 'ponctuelle' ? 'active' : ''} onClick={() => set('period_mode', 'ponctuelle')}>
-            Ponctuelle<small>Simple sortie ou entrée de stock, sans date de fin connue</small>
-          </button>
-        </div>
+        <p className="muted small">{h.has_delivery && h.has_pickup ? 'Le matériel est réservé entre la livraison et la récupération.' : 'Simple sortie ou entrée de stock, sans date de fin.'}</p>
       </div>
 
       {h.has_delivery && (
@@ -207,8 +226,8 @@ export default function RequestEdit() {
           <h3><DeliveryIcon /> Livraison</h3>
           <SitePicker sites={sites} value={h.delivery_site_id} onChange={(v) => set('delivery_site_id', v)} onSitesChanged={reloadSites} />
           <div className="row2">
-            <Field label="Date et heure de livraison" required={h.period_mode === 'periode'}>
-              <input type="datetime-local" value={h.delivery_at} onChange={(e) => set('delivery_at', e.target.value)} />
+            <Field label="Date et heure de livraison" required>
+              <DateTimePicker value={h.delivery_at} onChange={(v) => set('delivery_at', v)} />
             </Field>
             <Field label="Installation">
               <select value={h.delivery_installation ? '1' : '0'} onChange={(e) => set('delivery_installation', e.target.value === '1')}>
@@ -227,8 +246,8 @@ export default function RequestEdit() {
           {h.has_delivery && <label className="check"><input type="checkbox" checked={sameSite} onChange={(e) => setSameSite(e.target.checked)} /> Même site que la livraison</label>}
           {(!sameSite || !h.has_delivery) && <SitePicker sites={sites} value={h.pickup_site_id} onChange={(v) => set('pickup_site_id', v)} onSitesChanged={reloadSites} />}
           <div className="row2">
-            <Field label="Date et heure de récupération" required={h.period_mode === 'periode'}>
-              <input type="datetime-local" value={h.pickup_at} onChange={(e) => set('pickup_at', e.target.value)} />
+            <Field label="Date et heure de récupération" required>
+              <DateTimePicker value={h.pickup_at} onChange={(v) => set('pickup_at', v)} />
             </Field>
             <Field label="Désinstallation">
               <select value={h.pickup_uninstallation ? '1' : '0'} onChange={(e) => set('pickup_uninstallation', e.target.value === '1')}>
@@ -293,6 +312,21 @@ export default function RequestEdit() {
         <button type="button" className="link small propose-link" onClick={() => setProposing(true)}>+ L'article n'existe pas dans le stock ? Proposer un nouvel article</button>
       </div>
       {picking && <UnitPicker a={picking} taken={lines.filter((l) => l.unit_id).map((l) => l.unit_id)} onClose={() => setPicking(null)} onDone={(picks) => { addLines(picking, picks); setPicking(null) }} />}
+      {short && (
+        <Modal title="Stock insuffisant" onClose={() => setShort(null)}>
+          <p>Il manque du matériel dans le stock pour cette demande :</p>
+          <ul className="short-list">
+            {short.list.map((x, i) => (
+              <li key={i}><strong>{articleName(x.article)}</strong> <span className="muted small">{x.unit ? unitCode(x.article, x.unit) : x.article.reference}</span> · {x.isNew ? 'nouvel article à approvisionner' : x.unit ? 'référence déjà réservée' : <>manque {x.missing}</>}</li>
+            ))}
+          </ul>
+          <p className="muted small">La demande sera quand même enregistrée. Keemia ne pourra la préparer qu'une fois le matériel disponible.</p>
+          <div className="actions">
+            <button className="btn" disabled={busy} onClick={() => save(short.submit, { force: true })}>Ignorer</button>
+            <button className="btn primary" disabled={busy} onClick={() => save(short.submit, { force: true, restock: true })}>📥 Annoncer une livraison de réassort au dépôt</button>
+          </div>
+        </Modal>
+      )}
       {proposing && <ProposeArticle onClose={() => setProposing(false)} onCreated={proposed} />}
 
       <div className="card">
@@ -300,7 +334,8 @@ export default function RequestEdit() {
       </div>
 
       <div className="actions sticky-actions">
-        <button className="btn ghost" onClick={() => nav(-1)}>Annuler</button>
+        <button className="btn ghost" onClick={() => nav(-1)} title="Le matériel reste dans ta sélection">Annuler</button>
+        {editingCart && lines.length > 0 && <button className="btn danger ghost" onClick={discard}>🗑 Supprimer</button>}
         {canReserve && <button className="btn" disabled={busy} onClick={() => save(false)} title="Bloque le matériel sans envoyer la demande à Keemia">Enregistrer en pré-réservation</button>}
         <button className="btn primary" disabled={busy} onClick={() => save(true)}>{existing && existing.status !== 'reservation' ? 'Enregistrer les modifications' : 'Envoyer la demande à Keemia'}</button>
       </div>

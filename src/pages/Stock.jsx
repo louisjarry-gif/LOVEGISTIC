@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useStock } from '../lib/data'
 import { articleName, catLabel, normalize } from '../lib/format'
 import { Loading, ErrorBox, Thumb } from '../components/ui.jsx'
-import { WarnSign } from '../components/Icons.jsx'
 
 export default function Stock() {
   const { data, error } = useStock()
@@ -28,7 +27,8 @@ export default function Stock() {
     <div className="page">
       <div className="page-head">
         <h1>Stock</h1>
-        <Link className="btn primary" to="/stock/nouveau">+ Nouvel article</Link>
+        <div className="actions"><button className={'btn' + (onlyPending ? ' primary' : '')} onClick={() => setOnlyPending(!onlyPending)}>🆕 Articles proposés à valider{pendingCount > 0 && <span className="count-pill">{pendingCount}</span>}</button>
+        <Link className="btn primary" to="/stock/nouveau">+ Nouvel article</Link></div>
       </div>
       {alerts > 0 && <div className="error-box" onClick={() => setOnlyAlert(true)} style={{ cursor: 'pointer' }}>❗ {alerts} article(s) sous leur seuil d'alerte.</div>}
       {pendingCount > 0 && <div className="warn-box" onClick={() => setOnlyPending(true)} style={{ cursor: 'pointer' }}>🆕 {pendingCount} nouvel(s) article(s) proposé(s) par le client, à valider.</div>}
@@ -49,7 +49,7 @@ export default function Stock() {
               {list.map((a) => (
                 <tr key={a.id} className={a.alert ? 'row-alert' : ''} onClick={() => nav(`/stock/${a.id}`)}>
                   <td><Thumb photos={a.photos} size={40} /></td>
-                  <td>{a.alert && <b className="alert-mark">! </b>}<strong>{articleName(a)}</strong>{a.individualized && <span className="tag">individualisé</span>}{a.pending && <span className="tag-warn">À valider</span>}{a.stock.bad > 0 && <WarnSign />}<div className="muted small">{a.reference}</div></td>
+                  <td>{a.alert && <b className="alert-mark">! </b>}<strong>{articleName(a)}</strong>{a.individualized && <span className="tag">individualisé</span>}{a.pending && <span className="tag-warn">À valider</span>}<div className="muted small">{a.reference}</div></td>
                   <td className="small">{catLabel(a.category)}<div className="muted">{a.subcategory}</div></td>
                   <td className="num">{a.stock.good}</td><td className="num">{a.stock.medium}</td><td className="num">{a.stock.bad}</td><td className="num">{a.stock.hs}</td>
                   <td className="num"><b>{a.total}</b></td>
