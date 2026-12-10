@@ -4,6 +4,7 @@ import { supabase, q, humanError } from '../lib/supabase'
 import { loadStock, loadProfiles } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
 import { uploadPhoto } from '../lib/upload'
+import SubcategorySelect from '../components/SubcategorySelect.jsx'
 import { CATEGORIES, STATES, fmtDateTime, personName, unitCode, stateLabel } from '../lib/format'
 import { Loading, ErrorBox, Field, Thumb } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
@@ -167,8 +168,7 @@ export default function ArticleEdit() {
             <select value={f.category} onChange={set('category')}>{Object.entries(CATEGORIES).map(([k, v]) => <option key={k} value={k}>{v.fr}</option>)}</select>
           </Field>
           <Field label="Sous-catégorie">
-            <input list="subcats" value={f.subcategory} onChange={set('subcategory')} />
-            <datalist id="subcats">{subcats.map((s) => <option key={s} value={s} />)}</datalist>
+            <SubcategorySelect category={f.category} value={f.subcategory} extra={subcats} onChange={(v) => setF((x) => ({ ...x, subcategory: v }))} />
           </Field>
         </div>
         {!a?.individualized && (
@@ -267,7 +267,7 @@ export default function ArticleEdit() {
                         <td>{m.kind.replace('_', ' ')}</td>
                         <td>{m.unit_id && data.stock.unitById[m.unit_id] ? unitCode(a, data.stock.unitById[m.unit_id]) + ' ' : ''}{m.state ? stateLabel(m.state) : ''}</td>
                         <td className="num">{m.qty > 0 ? '+' : ''}{m.qty}</td>
-                        <td>{m.request_id ? <Link to={`/demandes/${m.request_id}`}>#{m.requests?.number}</Link> : ''}</td>
+                        <td>{m.request_id ? <Link to={`/demandes/${m.request_id}`}>{m.requests?.title}</Link> : ''}</td>
                         <td>{personName(data.profiles[m.user_id])}</td>
                         <td>{m.note}</td>
                       </tr>

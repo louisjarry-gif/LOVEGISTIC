@@ -28,7 +28,7 @@ export default function Notifications() {
         <div className="list">
           {data.map((n) => (
             <Link key={n.id} to={n.link || '#'} onClick={() => markOne(n)} className={'list-item notif' + (n.read_at ? '' : ' unread')}>
-              <div><strong>{n.title}</strong><div className="muted">{n.body}</div></div>
+              <div><strong>{n.title}</strong><div className="muted">{(n.body || '').replace(/#\d+\s*(·\s*)?/g, '')}</div></div>
               <small className="muted">{fmtDateTime(n.created_at)}</small>
             </Link>
           ))}

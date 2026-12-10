@@ -3,6 +3,7 @@ import { supabase, humanError } from '../lib/supabase'
 import { uploadPhoto } from '../lib/upload'
 import { useAuth } from '../lib/auth.jsx'
 import { CATEGORIES } from '../lib/format'
+import SubcategorySelect from './SubcategorySelect.jsx'
 import { Modal, Field, ErrorBox } from './ui.jsx'
 
 export const DIMS = [['length_cm', 'Longueur (cm)'], ['width_cm', 'Largeur (cm)'], ['height_cm', 'Hauteur (cm)'], ['diameter_cm', 'Diamètre (cm)'], ['weight_kg', 'Poids (kg)']]
@@ -43,8 +44,9 @@ export default function ProposeArticle({ onCreated, onClose }) {
           <Field label="Catégorie">
             <select value={f.category} onChange={set('category')}>{Object.entries(CATEGORIES).map(([k, v]) => <option key={k} value={k}>{v.fr}</option>)}</select>
           </Field>
-          <Field label="Référence (si tu la connais)"><input value={f.reference} onChange={set('reference')} placeholder="Sinon Keemia en attribuera une" /></Field>
+          <Field label="Sous-catégorie"><SubcategorySelect category={f.category} value={f.subcategory} onChange={(v) => setF((x) => ({ ...x, subcategory: v }))} /></Field>
         </div>
+        <Field label="Référence (si tu la connais)"><input value={f.reference} onChange={set('reference')} placeholder="Sinon Keemia en attribuera une" /></Field>
         <div className="dims-inputs">
           {DIMS.map(([k, label]) => <label key={k}>{label}<input inputMode="decimal" value={f[k]} onChange={set(k)} /></label>)}
         </div>

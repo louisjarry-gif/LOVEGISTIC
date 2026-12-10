@@ -3,15 +3,32 @@ import { StatusBadge } from './ui.jsx'
 import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon } from './Icons.jsx'
 import { fmtDateTime, personName } from '../lib/format'
 
-export default function RequestCard({ r, sites, profiles, actions }) {
+// Date utile d'une demande : la récupération une fois livrée, sinon la livraison
+export const keyDate = (r) => (['livree', 'recuperee'].includes(r.status) || !r.has_delivery ? r.pickup_at || r.delivery_at : r.delivery_at || r.pickup_at)
+
+export default function RequestCard({ r, sites, profiles, actions, compact }) {
   const ds = sites?.[r.delivery_site_id]
   const ps = sites?.[r.pickup_site_id]
   const nb = r.request_lines?.reduce((s, l) => s + (l.qty_delivery || l.qty_pickup), 0)
+  if (compact) {
+    const pickupSide = keyDate(r) === r.pickup_at && r.pickup_at && (r.status === 'livree' || r.status === 'recuperee' || !r.has_delivery)
+    const site = pickupSide ? ps : ds
+    return (
+      <Link to={`/demandes/${r.id}`} className="request-card compact">
+        <strong className="rc-title">{r.title}</strong>
+        <span className="rc-meta">
+          {r.kind === 'depot' ? <ParcelIcon size={15} /> : pickupSide ? <PickupIcon size={16} /> : <DeliveryIcon size={16} />}
+          {' '}{fmtDateTime(keyDate(r))}{site && ` · ${site.name}`}
+        </span>
+        <span className="rc-meta muted">{r.request_lines?.length || 0} réf. · {nb} pièces{r.modified_since_ack && <span className="tag-warn">Modifiée</span>}</span>
+      </Link>
+    )
+  }
   return (
     <div className="request-card">
       <Link to={`/demandes/${r.id}`} className="request-main">
         <div className="request-top">
-          <strong>#{r.number} · {r.title}</strong>
+          <strong>{r.title}</strong>
           <StatusBadge status={r.status} kind={r.kind} />
         </div>
         <div className="request-meta">

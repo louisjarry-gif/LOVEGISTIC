@@ -42,7 +42,7 @@ export default function Quotes() {
           {list.map((x) => (
             <Link key={x.id} to={`/devis/${x.id}`} className="request-card quote-card">
               <div className="request-top">
-                <strong>#{x.requests?.number} · {x.requests?.title} <span className="muted">· v{x.version}</span></strong>
+                <strong>{x.requests?.title} <span className="muted">· v{x.version}</span></strong>
                 <span className="status" style={{ background: QUOTE_STATUS[x.status].color }}>{QUOTE_STATUS[x.status].label}</span>
               </div>
               <div className="request-meta">

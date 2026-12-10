@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase, q } from './supabase'
+import { setCategories } from './format'
 
 // Charge tout le stock : articles, quantités, unités, photos
 export async function loadStock() {
@@ -9,6 +10,7 @@ export async function loadStock() {
     q(supabase.from('article_units').select('*').eq('active', true).order('num')),
     q(supabase.from('photos').select('*').order('position')),
     supabase.from('article_links').select('*').then((r) => r.data || []),
+    loadCategories(),
   ])
   const byId = {}
   for (const a of articles) byId[a.id] = { ...a, stock: { good: 0, medium: 0, bad: 0, hs: 0 }, units: [], photos: [], links: [] }
@@ -26,6 +28,16 @@ export async function loadStock() {
     a.alert = a.alert_threshold != null && a.total <= a.alert_threshold
   }
   return { list: Object.values(byId), byId, unitById }
+}
+
+// Catégories et sous-catégories (gérées dans l'Admin)
+export async function loadCategories() {
+  const [cats, subs] = await Promise.all([
+    supabase.from('categories').select('*').then((r) => r.data || []),
+    supabase.from('subcategories').select('*').then((r) => r.data || []),
+  ])
+  setCategories(cats, subs)
+  return { cats, subs }
 }
 
 export function useStock() {

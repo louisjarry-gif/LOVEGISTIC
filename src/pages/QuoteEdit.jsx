@@ -102,12 +102,12 @@ export default function QuoteEdit() {
 
   return (
     <div className="page narrow quote-page">
-      <div className="no-print"><Link to={`/demandes/${request.id}`} className="link">← Demande #{request.number}</Link></div>
+      <div className="no-print"><Link to={`/demandes/${request.id}`} className="link">← {request.title}</Link></div>
       <div className="quote-head">
         <div>
           <div className="print-only"><Logo /></div>
           <h1>Devis {quote ? `v${quote.version}` : '(nouveau)'}</h1>
-          <p className="muted">#{request.number} · {request.title}</p>
+          <p className="muted">{request.title}</p>
           {quote && <p className="muted small">Créé le {fmtDateTime(quote.created_at)}{quote.keemia_validated_at && ` · validé Keemia le ${fmtDateTime(quote.keemia_validated_at)} (${personName(profiles[quote.keemia_validated_by])})`}{quote.sb_validated_at && ` · ${quote.status === 'refusee' ? 'refusé' : 'validé'} Super Bock le ${fmtDateTime(quote.sb_validated_at)} (${personName(profiles[quote.sb_validated_by])})`}</p>}
         </div>
         <span className="status" style={{ background: st.color }}>{st.label}</span>

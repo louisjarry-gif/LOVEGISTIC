@@ -199,7 +199,7 @@ export default function RequestEdit() {
   return (
     <div className="page narrow">
       <div className="page-head">
-        <h1>{id ? `Modifier la demande #${existing?.number}` : fromId ? 'Nouvelle demande (copie)' : 'Nouvelle demande'}</h1>
+        <h1>{id ? 'Modifier la demande' : fromId ? 'Nouvelle demande (copie)' : 'Nouvelle demande'}</h1>
         {existing && <StatusBadge status={existing.status} />}
       </div>
       {ackWarning && (
@@ -281,7 +281,7 @@ export default function RequestEdit() {
                     <div className="conflict-msg">
                       {c.unit_id ? 'Cette référence est déjà prise ou indisponible sur la période.' : `Disponible sur la période : ${c.available} (demandé : ${c.requested}).`}
                       {c.conflicts?.length > 0 && <> Déjà réservé par : {c.conflicts.map((x, k) => (
-                        <span key={k}><Link to={`/demandes/${x.request_id}`} target="_blank">#{x.number} {x.title}</Link> ({x.qty}) créée par {x.creator || x.creator_email}{k < c.conflicts.length - 1 ? ', ' : ''}</span>
+                        <span key={k}><Link to={`/demandes/${x.request_id}`} target="_blank">{x.title}</Link> ({x.qty}) créée par {x.creator || x.creator_email}{k < c.conflicts.length - 1 ? ', ' : ''}</span>
                       ))}</>}
                     </div>
                   )}

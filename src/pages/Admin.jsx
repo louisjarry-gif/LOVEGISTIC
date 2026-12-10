@@ -4,17 +4,21 @@ import { useAsync } from '../lib/useAsync'
 import { useAuth } from '../lib/auth.jsx'
 import { ROLES, QUOTE_CATS, personName, fmtDate, fmtEur } from '../lib/format'
 import { Loading, ErrorBox, Field } from '../components/ui.jsx'
+import { confirmT } from '../lib/i18n.jsx'
+import { loadCategories } from '../lib/data'
 
 export default function Admin() {
   const { profile: me } = useAuth()
   const { data, error, reload } = useAsync(async () => {
-    const [users, settings, vehicles, rates] = await Promise.all([
+    const [users, settings, vehicles, rates, cats, subs] = await Promise.all([
       q(supabase.from('profiles').select('*').order('created_at')),
       q(supabase.from('settings').select('*')),
       q(supabase.from('vehicles').select('*').order('name')),
       q(supabase.from('quote_rates').select('*').order('category').order('position')),
+      q(supabase.from('categories').select('*').order('position').order('name_fr')),
+      q(supabase.from('subcategories').select('*').order('name')),
     ])
-    return { users, vehicles, rates, alertEmails: settings.find((s) => s.key === 'alert_emails')?.value || [] }
+    return { users, vehicles, rates, cats, subs, alertEmails: settings.find((s) => s.key === 'alert_emails')?.value || [] }
   })
   const [inv, setInv] = useState({ email: '', first_name: '', last_name: '', role: 'client' })
   const [msg, setMsg] = useState(null)
@@ -34,7 +38,9 @@ export default function Admin() {
   async function update(u, patch) {
     setErr(null)
     const { error } = await supabase.from('profiles').update(patch).eq('id', u.id)
-    if (error) setErr(error.message); else reload()
+    if (error) { setErr(error.message); return false }
+    reload(); loadCategories().catch(() => {})
+    return true
   }
   async function saveEmails() {
     const list = (emails ?? data.alertEmails.join('\n')).split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean)
@@ -95,6 +101,7 @@ export default function Admin() {
         </div>
       </div>
 
+      <Categories cats={data.cats} subs={data.subs} op={tableOp} />
       <Vehicles list={data.vehicles} op={tableOp} />
       <Rates list={data.rates} op={tableOp} />
 
@@ -120,6 +127,7 @@ function Vehicles({ list, op }) {
           <input defaultValue={x.name} onBlur={(e) => e.target.value !== x.name && op(supabase.from('vehicles').update({ name: e.target.value }).eq('id', x.id))} />
           <input defaultValue={x.plate} placeholder="Immatriculation" onBlur={(e) => e.target.value !== x.plate && op(supabase.from('vehicles').update({ plate: e.target.value.toUpperCase() }).eq('id', x.id))} />
           <label className="check small"><input type="checkbox" checked={x.active} onChange={(e) => op(supabase.from('vehicles').update({ active: e.target.checked }).eq('id', x.id))} /> Actif</label>
+          <button type="button" className="row-del" title="Supprimer" onClick={() => confirmT('Supprimer le véhicule « {name} » ?', { name: [x.name, x.plate].filter(Boolean).join(' · ') }) && op(supabase.from('vehicles').delete().eq('id', x.id))}>✕</button>
         </div>
       ))}
       <form className="admin-row" onSubmit={(e) => { e.preventDefault(); if (!v.name.trim()) return; op(supabase.from('vehicles').insert({ name: v.name.trim(), plate: v.plate.trim().toUpperCase() })); setV({ name: '', plate: '' }) }}>
@@ -142,7 +150,7 @@ function Rates({ list, op }) {
       <p className="muted small">Catégories Gestion, Transport, RH et Autre, avec leurs sous-catégories. Ces tarifs sont proposés quand Keemia prépare un devis (le prix reste modifiable sur chaque devis).</p>
       <div className="table-wrap">
         <table className="table small">
-          <thead><tr><th>Catégorie</th><th>Sous-catégorie</th><th>Désignation</th><th>Unité</th><th className="num">Prix HT</th><th>Actif</th></tr></thead>
+          <thead><tr><th>Catégorie</th><th>Sous-catégorie</th><th>Désignation</th><th>Unité</th><th className="num">Prix HT</th><th>Actif</th><th></th></tr></thead>
           <tbody>
             {list.map((x) => (
               <tr key={x.id}>
@@ -152,6 +160,7 @@ function Rates({ list, op }) {
                 <td><input className="tiny-input" defaultValue={x.unit} onBlur={(e) => e.target.value !== x.unit && upd(x, { unit: e.target.value })} /></td>
                 <td className="num"><input className="tiny-input" inputMode="decimal" defaultValue={x.price} onBlur={(e) => +e.target.value.replace(',', '.') !== +x.price && upd(x, { price: +e.target.value.replace(',', '.') || 0 })} title={fmtEur(x.price)} /></td>
                 <td><input type="checkbox" checked={x.active} onChange={(e) => upd(x, { active: e.target.checked })} /></td>
+                <td><button type="button" className="row-del" title="Supprimer" onClick={() => confirmT('Supprimer le tarif « {name} » ?', { name: x.label }) && op(supabase.from('quote_rates').delete().eq('id', x.id))}>✕</button></td>
               </tr>
             ))}
           </tbody>
@@ -163,6 +172,60 @@ function Rates({ list, op }) {
         <input value={r.label} onChange={(e) => setR({ ...r, label: e.target.value })} placeholder="Désignation" />
         <input className="tiny-input" value={r.unit} onChange={(e) => setR({ ...r, unit: e.target.value })} placeholder="Unité" />
         <input className="tiny-input" value={r.price} onChange={(e) => setR({ ...r, price: e.target.value })} placeholder="Prix HT" inputMode="decimal" />
+        <button className="btn small">+ Ajouter</button>
+      </form>
+    </div>
+  )
+}
+
+// Catégories et sous-catégories des articles
+function Categories({ cats, subs, op }) {
+  const [c, setC] = useState({ name_fr: '', name_en: '', name_pt: '' })
+  const [newSub, setNewSub] = useState({})
+  const [open, setOpen] = useState(null)
+  const upd = (x, patch) => op(supabase.from('categories').update(patch).eq('code', x.code))
+  const rpc = (fn, args) => op(supabase.rpc(fn, args))
+  return (
+    <div className="card">
+      <h3>🗂 Catégories d'articles</h3>
+      <p className="muted small">Libellés affichés en français, anglais et portugais. Une catégorie ou sous-catégorie ne peut être supprimée que si aucun article ne l'utilise (renomme-la sinon).</p>
+      {cats.map((x) => {
+        const list = subs.filter((s) => s.category === x.code)
+        return (
+          <div key={x.code} className="cat-block">
+            <div className="admin-row">
+              <input defaultValue={x.name_fr} placeholder="Nom FR" onBlur={(e) => e.target.value.trim() && e.target.value !== x.name_fr && upd(x, { name_fr: e.target.value.trim() })} />
+              <input defaultValue={x.name_en} placeholder="Nom EN" onBlur={(e) => e.target.value !== x.name_en && upd(x, { name_en: e.target.value.trim() })} />
+              <input defaultValue={x.name_pt} placeholder="Nom PT" onBlur={(e) => e.target.value !== x.name_pt && upd(x, { name_pt: e.target.value.trim() })} />
+              <button type="button" className="btn small ghost" onClick={() => setOpen(open === x.code ? null : x.code)}>{list.length} sous-cat. {open === x.code ? '▴' : '▾'}</button>
+              <button type="button" className="row-del" title="Supprimer" onClick={() => confirmT('Supprimer la catégorie « {name} » et ses sous-catégories ?', { name: x.name_fr }) && rpc('delete_category', { p_code: x.code })}>✕</button>
+            </div>
+            {open === x.code && (
+              <div className="subcat-list">
+                {list.map((s) => (
+                  <span key={s.id} className="subcat-chip">
+                    <input defaultValue={s.name} data-no-translate onBlur={(e) => { const v = e.target.value.trim().toUpperCase(); if (v && v !== s.name) rpc('rename_subcategory', { p_category: x.code, p_old: s.name, p_new: v }); else e.target.value = s.name }} />
+                    <button type="button" className="row-del" title="Supprimer" onClick={() => confirmT('Supprimer la sous-catégorie « {name} » ?', { name: s.name }) && rpc('delete_subcategory', { p_category: x.code, p_name: s.name })}>✕</button>
+                  </span>
+                ))}
+                <form className="subcat-chip add" onSubmit={async (e) => { e.preventDefault(); const v = (newSub[x.code] || '').trim().toUpperCase(); if (!v) return; if (await op(supabase.from('subcategories').insert({ category: x.code, name: v }))) setNewSub({ ...newSub, [x.code]: '' }) }}>
+                  <input value={newSub[x.code] || ''} onChange={(e) => setNewSub({ ...newSub, [x.code]: e.target.value })} placeholder="Nouvelle sous-catégorie" />
+                  <button className="btn small">+</button>
+                </form>
+              </div>
+            )}
+          </div>
+        )
+      })}
+      <form className="admin-row" onSubmit={async (e) => {
+        e.preventDefault()
+        const fr = c.name_fr.trim(); if (!fr) return
+        const code = (c.name_en.trim() || fr).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+        if (await op(supabase.from('categories').insert({ code, name_fr: fr, name_en: c.name_en.trim() || fr, name_pt: c.name_pt.trim(), position: cats.length + 1 }))) setC({ name_fr: '', name_en: '', name_pt: '' })
+      }}>
+        <input value={c.name_fr} onChange={(e) => setC({ ...c, name_fr: e.target.value })} placeholder="Nouvelle catégorie (FR)" />
+        <input value={c.name_en} onChange={(e) => setC({ ...c, name_en: e.target.value })} placeholder="EN" />
+        <input value={c.name_pt} onChange={(e) => setC({ ...c, name_pt: e.target.value })} placeholder="PT" />
         <button className="btn small">+ Ajouter</button>
       </form>
     </div>

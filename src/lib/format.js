@@ -83,4 +83,17 @@ export const CATEGORIES = {
   SIGN: { fr: 'Signalétique', en: 'Signs', pt: 'Sinalética' },
   TECH: { fr: 'Technique', en: 'Tech', pt: 'Técnica' },
 }
-export const catLabel = (c, lang = currentLang()) => CATEGORIES[c]?.[lang] || c
+// Sous-catégories par catégorie (chargées depuis la base, gérées dans l'Admin)
+export const SUBCATS = {}
+// Remplace les catégories par celles de la base (l'ordre de l'objet suit « position »)
+export function setCategories(cats, subs = []) {
+  if (!cats?.length) return
+  for (const k of Object.keys(CATEGORIES)) delete CATEGORIES[k]
+  for (const c of [...cats].sort((a, b) => a.position - b.position || a.name_fr.localeCompare(b.name_fr))) {
+    CATEGORIES[c.code] = { fr: c.name_fr, en: c.name_en || c.name_fr, pt: c.name_pt || c.name_fr }
+  }
+  for (const k of Object.keys(SUBCATS)) delete SUBCATS[k]
+  for (const s of subs) (SUBCATS[s.category] ||= []).push(s.name)
+  for (const k of Object.keys(SUBCATS)) SUBCATS[k].sort()
+}
+export const catLabel = (c, lang = currentLang()) => CATEGORIES[c]?.[lang] || CATEGORIES[c]?.fr || c

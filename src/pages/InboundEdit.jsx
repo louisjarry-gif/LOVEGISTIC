@@ -74,7 +74,7 @@ export default function InboundEdit() {
 
   return (
     <div className="page narrow">
-      <h1><ParcelIcon size={24} /> {id ? `Modifier la livraison au dépôt #${existing.number}` : 'Annoncer une livraison au dépôt Keemia'}</h1>
+      <h1><ParcelIcon size={24} /> {id ? 'Modifier la livraison au dépôt' : 'Annoncer une livraison au dépôt Keemia'}</h1>
       {restock && <div className="info-box">Ta demande « {location.state.forTitle} » est enregistrée. Indique ici quand le matériel manquant arrivera au dépôt.</div>}
       <p className="muted">Préviens Keemia du matériel qui va arriver au dépôt. À la réception, Keemia contrôle et l'intègre au stock, et tu es notifié.</p>
       <ErrorBox error={error} />

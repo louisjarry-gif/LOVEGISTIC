@@ -4,7 +4,7 @@ import { loadRequests, loadSites, loadProfiles, loadStock } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
 import { STATUS } from '../lib/format'
 import { Loading, ErrorBox } from '../components/ui.jsx'
-import RequestCard from '../components/RequestCard.jsx'
+import RequestCard, { keyDate } from '../components/RequestCard.jsx'
 
 const COLUMNS = [
   { status: 'en_demande', todo: 'À prendre en compte' },
@@ -24,6 +24,8 @@ export default function Keemia() {
   const byStatus = useMemo(() => {
     const g = {}
     for (const r of data?.requests || []) (g[r.kind === 'depot' ? 'depot' : r.status] ||= []).push(r)
+    const t = (r) => (keyDate(r) ? new Date(keyDate(r)).getTime() : Infinity)
+    for (const k of Object.keys(g)) g[k].sort((a, b) => t(a) - t(b))
     return g
   }, [data])
 
@@ -43,15 +45,17 @@ export default function Keemia() {
       {soon.length > 0 && (
         <section>
           <h2>Cette semaine</h2>
-          <div className="list">{soon.map((r) => <RequestCard key={r.id} r={r} sites={data.sites} profiles={data.profiles} />)}</div>
+          <div className="soon-grid">{[...soon].sort((a, b) => new Date(keyDate(a)) - new Date(keyDate(b))).map((r) => <RequestCard key={r.id} r={r} sites={data.sites} profiles={data.profiles} compact />)}</div>
         </section>
       )}
       <div className="board">
         {COLUMNS.map((c) => (
           <section key={c.status} id={`col-${c.status}`} className="board-col">
             <h3 style={{ borderColor: c.color || STATUS[c.status].color }}>{c.todo} <small>{byStatus[c.status]?.length || 0}</small></h3>
-            {(byStatus[c.status] || []).map((r) => <RequestCard key={r.id} r={r} sites={data.sites} profiles={data.profiles} />)}
-            {!byStatus[c.status]?.length && <p className="muted small">Rien pour l'instant.</p>}
+            <div className="board-scroll">
+              {(byStatus[c.status] || []).map((r) => <RequestCard key={r.id} r={r} sites={data.sites} profiles={data.profiles} compact />)}
+              {!byStatus[c.status]?.length && <p className="muted small">Rien pour l'instant.</p>}
+            </div>
           </section>
         ))}
       </div>

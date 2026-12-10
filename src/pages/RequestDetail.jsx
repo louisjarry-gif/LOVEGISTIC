@@ -67,7 +67,7 @@ export default function RequestDetail() {
     if (error) setError(humanError(error)); else reload()
   }
   async function remove() {
-    if (!confirmT("⚠️ Supprimer définitivement la demande #{n} « {title} » ?\n\nElle disparaîtra de l'historique et du planning, et le matériel réservé sera libéré. Cette action est irréversible.", { n: r.number, title: r.title })) return
+    if (!confirmT("⚠️ Supprimer définitivement la demande « {title} » ?\n\nElle disparaîtra de l'historique et du planning, et le matériel réservé sera libéré. Cette action est irréversible.", { n: r.number, title: r.title })) return
     setBusy(true); setError(null)
     const { error } = await supabase.rpc('delete_request', { p_id: r.id })
     setBusy(false)
@@ -86,7 +86,7 @@ export default function RequestDetail() {
     <div className="page narrow">
       <div className="page-head">
         <div>
-          <h1>#{r.number} · {r.title}</h1>
+          <h1>{r.title}</h1>
           <p className="muted">Créée par {personName(profiles[r.created_by])} le {fmtDateTime(r.created_at)} · {isDepot ? 'Livraison au dépôt Keemia' : r.period_mode === 'periode' ? 'Période connue (réservation)' : 'Ponctuelle'}</p>
         </div>
         <StatusBadge status={r.status} kind={r.kind} />
@@ -227,7 +227,7 @@ export default function RequestDetail() {
           <h3>Annuler ou supprimer</h3>
           <p className="muted small">Annuler garde la demande dans l'historique (statut « Annulée »). Supprimer l'efface complètement. Dans les deux cas le matériel réservé est libéré.</p>
           <div className="actions left">
-            {canCancel && <button className="btn danger" disabled={busy} onClick={() => setStatus('annulee', t('⚠️ Annuler la demande #{n} « {title} » ?\n\nLe matériel réservé sera libéré et Keemia sera prévenu.', { n: r.number, title: r.title }))}>Annuler la demande</button>}
+            {canCancel && <button className="btn danger" disabled={busy} onClick={() => setStatus('annulee', t('⚠️ Annuler la demande « {title} » ?\n\nLe matériel réservé sera libéré et Keemia sera prévenu.', { n: r.number, title: r.title }))}>Annuler la demande</button>}
             {canDelete && <button className="btn danger" disabled={busy} onClick={remove}>🗑 Supprimer définitivement</button>}
           </div>
         </div>
