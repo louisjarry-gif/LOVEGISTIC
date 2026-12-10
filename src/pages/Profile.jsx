@@ -3,6 +3,7 @@ import { supabase, q } from '../lib/supabase'
 import { useAuth } from '../lib/auth.jsx'
 import { ROLES } from '../lib/format'
 import { Field, ErrorBox } from '../components/ui.jsx'
+import { uploadPhoto } from '../lib/upload'
 
 export default function Profile() {
   const { profile, reloadProfile, signOut } = useAuth()
@@ -10,6 +11,25 @@ export default function Profile() {
   const [pwd, setPwd] = useState('')
   const [msg, setMsg] = useState(null)
   const [error, setError] = useState(null)
+
+  async function changeAvatar(file) {
+    if (!file) return
+    setError(null); setMsg(null)
+    try {
+      const old = profile.avatar_url?.match(/\/object\/public\/photos\/(.+)$/)?.[1]
+      const url = await uploadPhoto(file, `avatars/${profile.id}`, { square: true, max: 400 })
+      await q(supabase.from('profiles').update({ avatar_url: url }).eq('id', profile.id))
+      if (old) await supabase.storage.from('photos').remove([old])
+      await reloadProfile()
+      setMsg('Photo de profil mise à jour.')
+    } catch (err) { setError(err.message) }
+  }
+  async function removeAvatar() {
+    const old = profile.avatar_url?.match(/\/object\/public\/photos\/(.+)$/)?.[1]
+    await supabase.from('profiles').update({ avatar_url: null }).eq('id', profile.id)
+    if (old) await supabase.storage.from('photos').remove([old])
+    await reloadProfile()
+  }
 
   async function save(e) {
     e.preventDefault(); setError(null); setMsg(null)
@@ -30,7 +50,16 @@ export default function Profile() {
     <div className="page narrow">
       <h1>Mon profil</h1>
       <div className="card">
-        <p className="muted">{profile.email} · {ROLES[profile.role]}</p>
+        <div className="profile-head">
+          <div className="avatar-big">
+            {profile.avatar_url ? <img className="avatar-img" src={profile.avatar_url} alt="" /> : (profile.first_name?.[0] || profile.email[0]).toUpperCase()}
+          </div>
+          <div>
+            <p className="muted">{profile.email} · {ROLES[profile.role]}</p>
+            <label className="btn small">📷 {profile.avatar_url ? 'Changer la photo' : 'Ajouter une photo'}<input type="file" accept="image/*" hidden onChange={(e) => changeAvatar(e.target.files[0])} /></label>
+            {profile.avatar_url && <button type="button" className="link small" style={{ marginLeft: '.6rem' }} onClick={removeAvatar}>Retirer</button>}
+          </div>
+        </div>
         <form onSubmit={save} className="form">
           <ErrorBox error={error} />
           {msg && <div className="info-box">{msg}</div>}

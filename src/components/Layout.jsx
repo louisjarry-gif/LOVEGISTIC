@@ -4,6 +4,7 @@ import { useAuth } from '../lib/auth.jsx'
 import { supabase } from '../lib/supabase'
 import { useCart } from '../lib/cart'
 import Logo from './Logo.jsx'
+import { StepsIcon } from './Icons.jsx'
 
 export default function Layout({ children }) {
   const { profile, isStaff, isAdmin, signOut } = useAuth()
@@ -25,7 +26,7 @@ export default function Layout({ children }) {
 
   const tabs = [
     { to: '/superbock', label: 'SuperBock', icon: '🍺' },
-    { to: '/demandes', label: 'Demandes', icon: '📋' },
+    { to: '/demandes', label: 'Demandes', icon: <StepsIcon size={14} />, wide: true },
     { to: '/sites', label: 'Sites', icon: '📍' },
     isStaff && { to: '/stock', label: 'Stock', icon: '📦' },
     { to: '/planning', label: 'Planning', icon: '📅' },
@@ -38,17 +39,17 @@ export default function Layout({ children }) {
       <header className="topbar">
         <Link to="/" className="brand"><Logo /></Link>
         <nav className="tabs desktop-only">
-          {tabs.map((t) => <NavLink key={t.to} to={t.to}>{t.label}</NavLink>)}
+          {tabs.map((t) => <NavLink key={t.to} to={t.to}>{t.wide && <span className="tab-steps">{t.icon}</span>}{t.label}</NavLink>)}
         </nav>
         <div className="top-actions">
-          <Link to="/demandes/nouvelle" className="icon-btn" title="Ma sélection">
-            🛒{cart.length > 0 && <span className="badge">{cart.length}</span>}
+          <Link to="/demandes/nouvelle" className="icon-btn sel-btn" title="Ma sélection : créer une demande">
+            <StepsIcon size={17} />{cart.length > 0 && <span className="badge">{cart.length}</span>}
           </Link>
           <Link to="/notifications" className="icon-btn" title="Notifications">
             🔔{unread > 0 && <span className="badge">{unread}</span>}
           </Link>
           <Link to="/profil" className="icon-btn avatar" title="Mon profil">
-            {(profile.first_name?.[0] || profile.email[0]).toUpperCase()}
+            {profile.avatar_url ? <img className="avatar-img" src={profile.avatar_url} alt="" /> : (profile.first_name?.[0] || profile.email[0]).toUpperCase()}
           </Link>
           <button className="link desktop-only" onClick={signOut}>Déconnexion</button>
         </div>
@@ -56,7 +57,7 @@ export default function Layout({ children }) {
       <main className="content">{children}</main>
       <nav className="bottom-nav mobile-only">
         {tabs.map((t) => (
-          <NavLink key={t.to} to={t.to}><span>{t.icon}</span><small>{t.label}</small></NavLink>
+          <NavLink key={t.to} to={t.to}><span className={t.wide ? 'nav-steps' : ''}>{t.icon}</span><small>{t.label}</small></NavLink>
         ))}
       </nav>
     </div>

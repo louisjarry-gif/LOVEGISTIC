@@ -55,11 +55,18 @@ export function Thumb({ photos, size = 64, onClick }) {
 
 export function Gallery({ photos }) {
   const [i, setI] = useState(0)
+  const [orient, setOrient] = useState({})
   if (!photos?.length) return <div className="gallery empty">Pas encore de photo</div>
   const p = photos[Math.min(i, photos.length - 1)]
+  const o = orient[p.id] || 'landscape'
   return (
     <div className="gallery">
-      <a href={p.url} target="_blank" rel="noreferrer"><img src={p.url} alt="" /></a>
+      <a href={p.url} target="_blank" rel="noreferrer" className={'frame ' + o}>
+        <img src={p.url} alt="" onLoad={(e) => {
+          const { naturalWidth: w, naturalHeight: h } = e.currentTarget
+          setOrient((x) => ({ ...x, [p.id]: h > w * 1.05 ? 'portrait' : 'landscape' }))
+        }} />
+      </a>
       {photos.length > 1 && (
         <div className="gallery-thumbs">
           {photos.map((ph, j) => (

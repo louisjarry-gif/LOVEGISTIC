@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { supabase, humanError } from '../lib/supabase'
 import { useAuth } from '../lib/auth.jsx'
 import Logo from '../components/Logo.jsx'
+import { BarScene, StringLights, Bubbles } from '../components/Decor.jsx'
 import { ErrorBox, Field } from '../components/ui.jsx'
 
 export default function SetPassword() {
@@ -27,6 +28,9 @@ export default function SetPassword() {
 
   return (
     <div className="login-page">
+      <StringLights />
+      <Bubbles />
+      <BarScene className="login-bar" />
       <div className="login-card">
         <Logo big />
         <h2>Bienvenue !</h2>

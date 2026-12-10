@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { supabase, humanError } from '../lib/supabase'
 import Logo from '../components/Logo.jsx'
+import { BarScene, StringLights, Bubbles } from '../components/Decor.jsx'
 import { ErrorBox, Field } from '../components/ui.jsx'
 
 export default function Login() {
@@ -27,6 +28,9 @@ export default function Login() {
 
   return (
     <div className="login-page">
+      <StringLights />
+      <Bubbles />
+      <BarScene className="login-bar" />
       <div className="login-card">
         <Logo big />
         <p className="muted">Accès sur invitation uniquement.</p>

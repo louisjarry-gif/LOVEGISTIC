@@ -4,9 +4,10 @@ import { supabase, q, humanError } from '../lib/supabase'
 import { useAsync } from '../lib/useAsync'
 import { loadStock, loadSites, loadProfiles } from '../lib/data'
 import { useAuth } from '../lib/auth.jsx'
-import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel } from '../lib/format'
+import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel, STATUS } from '../lib/format'
 import { Loading, ErrorBox, StatusBadge, Thumb, Modal, StateDot } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
+import { DeliveryIcon, PickupIcon, RequestSteps } from '../components/Icons.jsx'
 
 export default function RequestDetail() {
   const { id } = useParams()
@@ -36,7 +37,26 @@ export default function RequestDetail() {
     if (error) setError(humanError(error)); else reload()
   }
 
+  async function stepBack() {
+    const label = STATUS[r.status]?.label
+    if (!window.confirm(`Revenir à l'étape précédente ?\n\nLa demande quitte le statut « ${label} ». Si du stock avait été sorti ou réintégré à cette étape, il est remis comme avant.`)) return
+    setBusy(true); setError(null)
+    const { error } = await supabase.rpc('step_back_request', { p_id: r.id })
+    setBusy(false)
+    if (error) setError(humanError(error)); else reload()
+  }
+  async function remove() {
+    if (!window.confirm(`⚠️ Supprimer définitivement la demande #${r.number} « ${r.title} » ?\n\nElle disparaîtra de l'historique et du planning, et le matériel réservé sera libéré. Cette action est irréversible.`)) return
+    setBusy(true); setError(null)
+    const { error } = await supabase.rpc('delete_request', { p_id: r.id })
+    setBusy(false)
+    if (error) setError(humanError(error)); else nav('/demandes', { replace: true })
+  }
+
   const editable = !['livree', 'recuperee', 'terminee', 'annulee'].includes(r.status)
+  const canCancel = editable && (isStaff || profile.role === 'client' || r.created_by === profile.id)
+  const canDelete = !['livree', 'recuperee'].includes(r.status) &&
+    (isStaff || (r.created_by === profile.id && ['reservation', 'en_demande', 'annulee'].includes(r.status)))
   const ds = sites[r.delivery_site_id]
   const ps = sites[r.pickup_site_id]
   const change = r.modified_since_ack && r.last_change
@@ -50,6 +70,7 @@ export default function RequestDetail() {
         </div>
         <StatusBadge status={r.status} />
       </div>
+      <RequestSteps status={r.status} hasDelivery={r.has_delivery} />
       <ErrorBox error={error} />
 
       {/* Actions logistique */}
@@ -66,6 +87,9 @@ export default function RequestDetail() {
             {r.status === 'recuperee' && <button className="btn primary" onClick={() => setModal('return')}>🔍 Contrôler le retour</button>}
             {r.status === 'reservation' && <span className="muted">Pré-réservation : pas encore envoyée par SuperBock.</span>}
             {['terminee', 'annulee'].includes(r.status) && <span className="muted">Aucune action à faire.</span>}
+            {!['reservation', 'en_demande'].includes(r.status) && (
+              <button className="btn ghost" disabled={busy} onClick={stepBack} title="En cas d'erreur ou de modification">↩ Revenir à l'étape précédente</button>
+            )}
           </div>
         </div>
       )}
@@ -80,7 +104,7 @@ export default function RequestDetail() {
       <div className="grid2">
         {r.has_delivery && (
           <div className="card">
-            <h3>🚚 Livraison</h3>
+            <h3><DeliveryIcon /> Livraison</h3>
             <p><strong>{fmtDateTime(r.delivery_at)}</strong></p>
             <p>{r.delivery_installation ? '✓ Installation par Keemia' : 'Sans installation (le site s\'en charge)'}</p>
             <SiteBlock site={ds} />
@@ -89,7 +113,7 @@ export default function RequestDetail() {
         )}
         {r.has_pickup && (
           <div className="card">
-            <h3>📦 Récupération</h3>
+            <h3><PickupIcon /> Récupération</h3>
             <p><strong>{fmtDateTime(r.pickup_at)}</strong></p>
             <p>{r.pickup_uninstallation ? '✓ Désinstallation par Keemia' : 'Sans désinstallation (le site s\'en charge)'}</p>
             <SiteBlock site={ps} />
@@ -127,11 +151,21 @@ export default function RequestDetail() {
         <Link className="btn ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>
         {editable && (isStaff || profile.role === 'client' || r.created_by === profile.id) && (
           <>
-            <button className="btn ghost" disabled={busy} onClick={() => setStatus('annulee', 'Annuler cette demande ? Le matériel réservé sera libéré.')}>Annuler la demande</button>
             <Link className="btn primary" to={`/demandes/${r.id}/modifier`}>{r.status === 'reservation' ? 'Modifier / envoyer à Keemia' : 'Modifier'}</Link>
           </>
         )}
       </div>
+
+      {(canCancel || canDelete) && (
+        <div className="card danger-zone no-print">
+          <h3>Annuler ou supprimer</h3>
+          <p className="muted small">Annuler garde la demande dans l'historique (statut « Annulée »). Supprimer l'efface complètement. Dans les deux cas le matériel réservé est libéré.</p>
+          <div className="actions left">
+            {canCancel && <button className="btn danger" disabled={busy} onClick={() => setStatus('annulee', `⚠️ Annuler la demande #${r.number} « ${r.title} » ?\n\nLe matériel réservé sera libéré et Keemia sera prévenu.`)}>Annuler la demande</button>}
+            {canDelete && <button className="btn danger" disabled={busy} onClick={remove}>🗑 Supprimer définitivement</button>}
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <h3>Historique</h3>
@@ -334,7 +368,7 @@ function ReturnModal({ r, stock, onClose, onDone }) {
                 ))}
                 {x.extra && (
                   <select value="" onChange={(e) => e.target.value && upd(i, { units: [...x.units, { id: e.target.value, returned: true, state: 'bon' }] })}>
-                    <option value="">+ Ajouter une pièce revenue…</option>
+                    <option value="">+ Ajouter une référence revenue…</option>
                     {a.units.filter((u) => !u.in_stock && !x.units.some((v) => v.id === u.id)).map((u) => <option key={u.id} value={u.id}>{unitCode(a, u)}</option>)}
                   </select>
                 )}

@@ -5,12 +5,14 @@ import { cart, useCart } from '../lib/cart'
 import { useAuth } from '../lib/auth.jsx'
 import { articleName, catLabel, normalize, unitCode } from '../lib/format'
 import { Modal, Gallery, StateCounts, StateDot, Thumb, Loading, ErrorBox, Empty } from '../components/ui.jsx'
+import { Flag, StepsIcon, WarnSign } from '../components/Icons.jsx'
+import { BarScene, StringLights } from '../components/Decor.jsx'
 
 const LANGS = [{ k: 'fr', l: 'FR' }, { k: 'en', l: 'EN' }, { k: 'pt', l: 'PT' }]
 const T = {
-  fr: { search: 'Rechercher un article (ex. : frigo, parasol, ecocup…)', all: 'Tout', empty: 'Afficher les articles épuisés', inStock: 'en stock', add: 'Ajouter à ma sélection', units: 'Pièces individuelles', choose: 'Choisir', chosen: 'Sélectionné', qty: 'Quantité', selection: 'Ma sélection', create: 'Créer la demande', noResult: 'Aucun article ne correspond à ta recherche.', out: 'Sorti', anyUnit: 'Ou laisser Keemia choisir les pièces :' },
-  en: { search: 'Search an item (e.g. fridge, parasol, ecocup…)', all: 'All', empty: 'Show out-of-stock items', inStock: 'in stock', add: 'Add to my selection', units: 'Individual pieces', choose: 'Choose', chosen: 'Selected', qty: 'Quantity', selection: 'My selection', create: 'Create the request', noResult: 'No item matches your search.', out: 'Out', anyUnit: 'Or let Keemia pick the pieces:' },
-  pt: { search: 'Procurar um artigo (ex.: frigorífico, guarda-sol, copo…)', all: 'Tudo', empty: 'Mostrar artigos esgotados', inStock: 'em stock', add: 'Adicionar à minha seleção', units: 'Peças individuais', choose: 'Escolher', chosen: 'Selecionado', qty: 'Quantidade', selection: 'A minha seleção', create: 'Criar o pedido', noResult: 'Nenhum artigo corresponde à pesquisa.', out: 'Fora', anyUnit: 'Ou deixar a Keemia escolher as peças:' },
+  fr: { search: 'Rechercher un article (ex. : frigo, parasol, ecocup…)', all: 'Tout', empty: 'Afficher les articles épuisés', inStock: 'en stock', add: 'Ajouter à ma sélection', units: 'Références individualisées', choose: 'Choisir', chosen: 'Sélectionné', qty: 'Quantité', selection: 'Ma sélection', create: 'Créer la demande', noResult: 'Aucun article ne correspond à ta recherche.', out: 'Sorti', anyUnit: 'Ou laisser Keemia choisir les références :', dims: 'Dimensions', weight: 'Poids', length: 'L', width: 'l', height: 'H', bad: 'Contient des pièces en mauvais état' },
+  en: { search: 'Search an item (e.g. fridge, parasol, ecocup…)', all: 'All', empty: 'Show out-of-stock items', inStock: 'in stock', add: 'Add to my selection', units: 'Individualised references', choose: 'Choose', chosen: 'Selected', qty: 'Quantity', selection: 'My selection', create: 'Create the request', noResult: 'No item matches your search.', out: 'Out', anyUnit: 'Or let Keemia pick the references:', dims: 'Dimensions', weight: 'Weight', length: 'L', width: 'W', height: 'H', bad: 'Some pieces are in bad condition' },
+  pt: { search: 'Procurar um artigo (ex.: frigorífico, guarda-sol, copo…)', all: 'Tudo', empty: 'Mostrar artigos esgotados', inStock: 'em stock', add: 'Adicionar à minha seleção', units: 'Referências individualizadas', choose: 'Escolher', chosen: 'Selecionado', qty: 'Quantidade', selection: 'A minha seleção', create: 'Criar o pedido', noResult: 'Nenhum artigo corresponde à pesquisa.', out: 'Fora', anyUnit: 'Ou deixar a Keemia escolher as referências:', dims: 'Dimensões', weight: 'Peso', length: 'C', width: 'L', height: 'A', bad: 'Algumas peças estão em mau estado' },
 }
 
 export default function Catalogue() {
@@ -48,12 +50,14 @@ export default function Catalogue() {
   return (
     <div className="page">
       <section className="hero">
+        <StringLights />
+        <BarScene />
         <div>
-          <h1>Le stock Super Bock</h1>
+          <h1>Le stock <em>Super Bock</em></h1>
           <p>Consulte le matériel disponible et prépare tes demandes de livraison et de récupération.</p>
         </div>
         <div className="lang-switch">
-          {LANGS.map((l) => <button key={l.k} className={lang === l.k ? 'active' : ''} onClick={() => changeLang(l.k)}>{l.l}</button>)}
+          {LANGS.map((l) => <button key={l.k} className={lang === l.k ? 'active' : ''} onClick={() => changeLang(l.k)}><Flag lang={l.k} />{l.l}</button>)}
         </div>
       </section>
 
@@ -83,8 +87,10 @@ export default function Catalogue() {
                   <div className="article-info">
                     <strong>{articleName(a, lang)}</strong>
                     <small className="muted">{a.reference}</small>
-                    <div className="article-qty"><b>{a.total}</b> {t.inStock}</div>
-                    <StateCounts stock={a.stock} compact />
+                    <div className="article-qty">
+                      <span><b>{a.total}</b> {t.inStock}{a.stock.bad > 0 && <WarnSign title={t.bad} />}</span>
+                      <StateCounts stock={a.stock} compact />
+                    </div>
                   </div>
                 </div>
               )
@@ -94,7 +100,7 @@ export default function Catalogue() {
       ))}
 
       {selection.length > 0 && (
-        <Link to="/demandes/nouvelle" className="floating-cart">🛒 {t.selection} ({selection.length}) · {t.create} →</Link>
+        <Link to="/demandes/nouvelle" className="floating-cart"><StepsIcon /> {t.selection} ({selection.length}) · {t.create} →</Link>
       )}
 
       {open && <ArticleModal a={open} lang={lang} t={t} onClose={() => setOpen(null)} />}
@@ -112,8 +118,11 @@ function ArticleModal({ a, lang, t, onClose }) {
         <Gallery photos={a.photos} />
         <div>
           <p className="muted">{a.reference} · {catLabel(a.category, lang)} / {a.subcategory}</p>
-          <p className="big-qty"><b>{a.total}</b> {t.inStock}</p>
-          <StateCounts stock={a.stock} />
+          <div className="article-qty big">
+            <span className="big-qty"><b>{a.total}</b> {t.inStock}{a.stock.bad > 0 && <WarnSign title={t.bad} />}</span>
+            <StateCounts stock={a.stock} />
+          </div>
+          <Dimensions a={a} t={t} />
           {a.comment && <p className="note">💬 {a.comment}</p>}
           {a.conditioning && <p className="note">📦 {a.conditioning}</p>}
           {a.instruction && <p className="note">ℹ️ {a.instruction}</p>}
@@ -144,4 +153,15 @@ function ArticleModal({ a, lang, t, onClose }) {
       </div>
     </Modal>
   )
+}
+
+export function Dimensions({ a, t }) {
+  const n = (v) => (v == null || v === '' ? null : String(+v).replace('.', ','))
+  const lwh = [[t.length, a.length_cm], [t.width, a.width_cm], [t.height, a.height_cm]].filter(([, v]) => n(v))
+  const items = []
+  if (lwh.length) items.push(lwh.map(([k, v]) => `${k} ${n(v)}`).join(' × ') + ' cm')
+  if (n(a.diameter_cm)) items.push(`Ø ${n(a.diameter_cm)} cm`)
+  if (n(a.weight_kg)) items.push(`${t.weight} ${n(a.weight_kg)} kg`)
+  if (!items.length) return null
+  return <div className="dims" title={t.dims}>📐 {items.map((x) => <span key={x}>{x}</span>)}</div>
 }

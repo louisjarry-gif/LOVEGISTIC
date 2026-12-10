@@ -1,3 +1,4 @@
+import { DeliveryIcon, PickupIcon } from '../components/Icons.jsx'
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom'
 import { supabase, q, humanError } from '../lib/supabase'
@@ -160,8 +161,8 @@ export default function RequestEdit() {
           <input value={h.title} onChange={(e) => set('title', e.target.value)} placeholder="Ex. : Festival Woodstower 2027" />
         </Field>
         <div className="toggle-row">
-          <label className="check"><input type="checkbox" checked={h.has_delivery} onChange={(e) => set('has_delivery', e.target.checked)} /> 🚚 Livraison</label>
-          <label className="check"><input type="checkbox" checked={h.has_pickup} onChange={(e) => set('has_pickup', e.target.checked)} /> 📦 Récupération</label>
+          <label className="check"><input type="checkbox" checked={h.has_delivery} onChange={(e) => set('has_delivery', e.target.checked)} /> <DeliveryIcon /> Livraison</label>
+          <label className="check"><input type="checkbox" checked={h.has_pickup} onChange={(e) => set('has_pickup', e.target.checked)} /> <PickupIcon /> Récupération</label>
         </div>
         <div className="segmented">
           <button type="button" className={h.period_mode === 'periode' ? 'active' : ''} onClick={() => set('period_mode', 'periode')}>
@@ -175,7 +176,7 @@ export default function RequestEdit() {
 
       {h.has_delivery && (
         <div className="card">
-          <h3>🚚 Livraison</h3>
+          <h3><DeliveryIcon /> Livraison</h3>
           <SitePicker sites={sites} value={h.delivery_site_id} onChange={(v) => set('delivery_site_id', v)} onSitesChanged={reloadSites} />
           <div className="row2">
             <Field label="Date et heure de livraison" required={h.period_mode === 'periode'}>
@@ -194,7 +195,7 @@ export default function RequestEdit() {
 
       {h.has_pickup && (
         <div className="card">
-          <h3>📦 Récupération</h3>
+          <h3><PickupIcon /> Récupération</h3>
           {h.has_delivery && <label className="check"><input type="checkbox" checked={sameSite} onChange={(e) => setSameSite(e.target.checked)} /> Même site que la livraison</label>}
           {(!sameSite || !h.has_delivery) && <SitePicker sites={sites} value={h.pickup_site_id} onChange={(v) => set('pickup_site_id', v)} onSitesChanged={reloadSites} />}
           <div className="row2">
@@ -230,7 +231,7 @@ export default function RequestEdit() {
                   <div className="muted small">{u ? unitCode(a, u) : a.reference} · {a.total} en stock</div>
                   {c && (
                     <div className="conflict-msg">
-                      {c.unit_id ? 'Cette pièce est déjà prise ou indisponible sur la période.' : `Disponible sur la période : ${c.available} (demandé : ${c.requested}).`}
+                      {c.unit_id ? 'Cette référence est déjà prise ou indisponible sur la période.' : `Disponible sur la période : ${c.available} (demandé : ${c.requested}).`}
                       {c.conflicts?.length > 0 && <> Déjà réservé par : {c.conflicts.map((x, k) => (
                         <span key={k}><Link to={`/demandes/${x.request_id}`} target="_blank">#{x.number} {x.title}</Link> ({x.qty}) créée par {x.creator || x.creator_email}{k < c.conflicts.length - 1 ? ', ' : ''}</span>
                       ))}</>}

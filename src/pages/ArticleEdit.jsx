@@ -7,7 +7,8 @@ import { uploadPhoto } from '../lib/upload'
 import { CATEGORIES, STATES, fmtDateTime, personName, unitCode, stateLabel } from '../lib/format'
 import { Loading, ErrorBox, Field, Thumb } from '../components/ui.jsx'
 
-const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0 }
+const DIMS = [['length_cm', 'Longueur (cm)'], ['width_cm', 'Largeur (cm)'], ['height_cm', 'Hauteur (cm)'], ['diameter_cm', 'Diamètre (cm)'], ['weight_kg', 'Poids (kg)']]
+const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', length_cm: '', width_cm: '', height_cm: '', diameter_cm: '', weight_kg: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0 }
 
 export default function ArticleEdit() {
   const { id } = useParams()
@@ -31,7 +32,7 @@ export default function ArticleEdit() {
   useEffect(() => {
     if (!data) return
     const a = data.a
-    setF(a ? { ...NEW, ...a, dluo: a.dluo || '', alert_threshold: a.alert_threshold ?? '' } : { ...NEW })
+    setF(a ? { ...NEW, ...a, dluo: a.dluo || '', alert_threshold: a.alert_threshold ?? '', ...Object.fromEntries(DIMS.map(([k]) => [k, a[k] ?? ''])) } : { ...NEW })
   }, [data])
 
   if (!data || !f) return <div className="page"><ErrorBox error={loadError} /><Loading /></div>
@@ -46,6 +47,7 @@ export default function ArticleEdit() {
         reference: f.reference.trim().toUpperCase(), name_fr: f.name_fr, name_en: f.name_en, name_pt: f.name_pt,
         category: f.category, subcategory: f.subcategory.trim().toUpperCase(), conditioning: f.conditioning, comment: f.comment, instruction: f.instruction,
         dluo: f.dluo || null, alert_threshold: f.alert_threshold === '' ? null : +f.alert_threshold, updated_at: new Date().toISOString(),
+        ...Object.fromEntries(DIMS.map(([k]) => [k, f[k] === '' || f[k] == null ? null : +String(f[k]).replace(',', '.')])),
       }
       if (!a?.individualized) Object.assign(payload, { qty_good: +f.qty_good || 0, qty_medium: +f.qty_medium || 0, qty_bad: +f.qty_bad || 0, qty_hs: +f.qty_hs || 0 })
       if (isNew) {
@@ -89,7 +91,7 @@ export default function ArticleEdit() {
   }
   async function individualize() {
     const n = a.qty_good + a.qty_medium + a.qty_bad + a.qty_hs
-    if (!window.confirm(`Créer ${n} pièces individuelles (${a.reference}-001 à -${String(n).padStart(3, '0')}) à partir des quantités actuelles ?`)) return
+    if (!window.confirm(`Créer ${n} références individualisées (${a.reference}-001 à -${String(n).padStart(3, '0')}) à partir des quantités actuelles ?`)) return
     const { error } = await supabase.rpc('individualize_article', { p_article: a.id })
     if (error) setError(humanError(error)); else reload()
   }
@@ -102,13 +104,13 @@ export default function ArticleEdit() {
     const num = Math.max(0, ...a.units.map((u) => u.num)) + 1
     if (num > 999) return
     await supabase.from('article_units').insert({ article_id: a.id, num, state: 'bon' })
-    await supabase.from('stock_movements').insert({ article_id: a.id, kind: 'ajustement', state: 'bon', qty: 1, note: `Nouvelle pièce ${unitCode(a, { num })}` })
+    await supabase.from('stock_movements').insert({ article_id: a.id, kind: 'ajustement', state: 'bon', qty: 1, note: `Nouvelle référence ${unitCode(a, { num })}` })
     reload()
   }
   async function removeUnit(u) {
     if (!window.confirm(`Retirer définitivement ${unitCode(a, u)} du stock ?`)) return
     await supabase.from('article_units').update({ active: false }).eq('id', u.id)
-    await supabase.from('stock_movements').insert({ article_id: a.id, unit_id: u.id, kind: 'ajustement', state: u.state, qty: -1, note: 'Pièce retirée du stock' })
+    await supabase.from('stock_movements').insert({ article_id: a.id, unit_id: u.id, kind: 'ajustement', state: u.state, qty: -1, note: 'Référence retirée du stock' })
     reload()
   }
   async function archive() {
@@ -154,6 +156,11 @@ export default function ArticleEdit() {
             {!isNew && <Field label="Motif si tu changes les quantités"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex. : inventaire, casse, réassort…" /></Field>}
           </>
         )}
+        <div className="dims-inputs">
+          {DIMS.map(([k, label]) => (
+            <label key={k}>{label}<input inputMode="decimal" value={f[k]} onChange={set(k)} /></label>
+          ))}
+        </div>
         <Field label="Conditionnement / état / DLUO"><input value={f.conditioning} onChange={set('conditioning')} /></Field>
         <Field label="DLUO (date)"><input type="date" value={f.dluo} onChange={set('dluo')} /></Field>
         <Field label="Commentaire (visible par le client)"><textarea rows={2} value={f.comment} onChange={set('comment')} /></Field>
@@ -173,10 +180,10 @@ export default function ArticleEdit() {
           </div>
 
           <div className="card">
-            <h3>Pièces individuelles</h3>
+            <h3>Références individualisées</h3>
             {!a.individualized ? (
               <>
-                <p className="muted">Individualiser crée une fiche par pièce (ex. {a.reference}-001), chacune avec son état et ses photos. Le client pourra choisir une pièce précise.</p>
+                <p className="muted">Individualiser crée une référence par pièce (ex. {a.reference}-001), chacune avec son état et ses photos. Le client pourra choisir une référence précise.</p>
                 <button className="btn" onClick={individualize}>Individualiser cet article</button>
               </>
             ) : (
@@ -194,7 +201,7 @@ export default function ArticleEdit() {
                     <label className="btn small ghost">📷 Photo<input type="file" accept="image/*" multiple hidden onChange={(e) => addPhotos([...e.target.files], u)} /></label>
                   </div>
                 ))}
-                <button className="btn small" onClick={addUnit}>+ Ajouter une pièce</button>
+                <button className="btn small" onClick={addUnit}>+ Ajouter une référence</button>
               </>
             )}
           </div>
@@ -204,7 +211,7 @@ export default function ArticleEdit() {
             {data.movements.length === 0 ? <p className="muted">Aucun mouvement.</p> : (
               <div className="table-wrap">
                 <table className="table small">
-                  <thead><tr><th>Date</th><th>Type</th><th>Pièce / état</th><th className="num">Qté</th><th>Demande</th><th>Par</th><th>Note</th></tr></thead>
+                  <thead><tr><th>Date</th><th>Type</th><th>Référence / état</th><th className="num">Qté</th><th>Demande</th><th>Par</th><th>Note</th></tr></thead>
                   <tbody>
                     {data.movements.map((m) => (
                       <tr key={m.id}>

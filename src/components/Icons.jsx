@@ -1,0 +1,118 @@
+// Icônes dessinées pour l'appli (SVG, nettes sur mobile)
+
+const base = (size) => ({ width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true })
+
+export function ClipboardIcon({ size = 20 }) {
+  return (
+    <svg {...base(size)}>
+      <rect x="5" y="4" width="14" height="17" rx="2" />
+      <path d="M9 4V3h6v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z" fill="currentColor" />
+      <path d="M8.5 10h7M8.5 13.5h7M8.5 17h4" />
+    </svg>
+  )
+}
+
+export function ParcelIcon({ size = 20 }) {
+  return (
+    <svg {...base(size)}>
+      <path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z" />
+      <path d="M3.5 7.5 12 12l8.5-4.5M12 12v9" />
+      <path d="m7.8 5.2 8.5 4.6" />
+    </svg>
+  )
+}
+
+// Camion orienté vers la droite (flip = vers la gauche)
+export function TruckIcon({ size = 20, flip }) {
+  return (
+    <svg {...base(size)} style={flip ? { transform: 'scaleX(-1)' } : undefined}>
+      <path d="M2 6.5h11v9H2z" />
+      <path d="M13 9.5h4.2l3.3 3.4v2.6H13z" />
+      <circle cx="6" cy="17.5" r="1.8" fill="#fff" />
+      <circle cx="16.8" cy="17.5" r="1.8" fill="#fff" />
+    </svg>
+  )
+}
+
+function Arrow({ size, color, left }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={left ? { transform: 'scaleX(-1)' } : undefined}>
+      <path d="M3 12h14" stroke={color} strokeWidth="3" strokeLinecap="round" />
+      <path d="m13 6 7 6-7 6" fill="none" stroke={color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+// Livraison : camion vers la droite, flèche verte devant lui
+export function DeliveryIcon({ size = 22 }) {
+  return <span className="dir-icon" title="Livraison"><TruckIcon size={size} /><Arrow size={size * 0.8} color="#16a34a" /></span>
+}
+
+// Récupération : camion vers la gauche, flèche rouge derrière lui
+export function PickupIcon({ size = 22 }) {
+  return <span className="dir-icon" title="Récupération"><TruckIcon size={size} flip /><Arrow size={size * 0.8} color="#dc2626" left /></span>
+}
+
+// Les 3 étapes : demande → préparation → livraison
+export function StepsIcon({ size = 18 }) {
+  return (
+    <span className="steps-icon" aria-label="Demande, préparation, livraison">
+      <ClipboardIcon size={size} /><ParcelIcon size={size} /><TruckIcon size={size} />
+    </span>
+  )
+}
+
+// Suivi visuel d'une demande en 3 étapes
+const STEP_LEVEL = { reservation: 0, en_demande: 1, en_preparation: 1.5, preparee: 2, livree: 3, recuperee: 3, terminee: 3, annulee: -1 }
+export function RequestSteps({ status, hasDelivery = true }) {
+  if (status === 'annulee') return null
+  const lvl = STEP_LEVEL[status] ?? 0
+  const steps = [
+    { Icon: ClipboardIcon, label: lvl === 0 ? 'Pré-réservation' : 'Demandée', done: lvl >= 1, current: lvl < 1 },
+    { Icon: ParcelIcon, label: lvl === 1.5 ? 'En préparation' : 'Préparée', done: lvl >= 2, current: lvl === 1 || lvl === 1.5 },
+    { Icon: TruckIcon, label: 'Livrée', done: lvl >= 3, current: lvl === 2 },
+  ]
+  if (!hasDelivery) steps.pop()
+  return (
+    <ol className="req-steps">
+      {steps.map(({ Icon, label, done, current }, i) => (
+        <li key={i} className={done ? 'done' : current ? 'current' : ''}>
+          <span className="req-step-icon"><Icon size={18} /></span>
+          <small>{label}</small>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+// Drapeaux (sélecteur de langue)
+export function Flag({ lang, w = 22 }) {
+  const h = Math.round(w * 2 / 3)
+  if (lang === 'fr') return (
+    <svg width={w} height={h} viewBox="0 0 3 2" className="flag"><rect width="1" height="2" fill="#002395" /><rect x="1" width="1" height="2" fill="#fff" /><rect x="2" width="1" height="2" fill="#ed2939" /></svg>
+  )
+  if (lang === 'pt') return (
+    <svg width={w} height={h} viewBox="0 0 30 20" className="flag"><rect width="12" height="20" fill="#046a38" /><rect x="12" width="18" height="20" fill="#da291c" /><circle cx="12" cy="10" r="4.2" fill="#ffe900" /><circle cx="12" cy="10" r="2.6" fill="#da291c" /><circle cx="12" cy="10" r="1.6" fill="#fff" /></svg>
+  )
+  return (
+    <svg width={w} height={h} viewBox="0 0 60 40" className="flag">
+      <rect width="60" height="40" fill="#012169" />
+      <path d="M0 0l60 40M60 0L0 40" stroke="#fff" strokeWidth="8" />
+      <path d="M0 0l60 40M60 0L0 40" stroke="#c8102e" strokeWidth="3" />
+      <path d="M30 0v40M0 20h60" stroke="#fff" strokeWidth="12" />
+      <path d="M30 0v40M0 20h60" stroke="#c8102e" strokeWidth="7" />
+    </svg>
+  )
+}
+
+// Panneau attention jaune
+export function WarnSign({ title = 'Pièces en mauvais état en stock' }) {
+  return (
+    <svg className="warn-sign" width="18" height="16" viewBox="0 0 24 21" role="img" aria-label={title}>
+      <title>{title}</title>
+      <path d="M12 1 23 20H1z" fill="#facc15" stroke="#1f1f1f" strokeWidth="1.6" strokeLinejoin="round" />
+      <path d="M12 7.5v6" stroke="#1f1f1f" strokeWidth="2.4" strokeLinecap="round" />
+      <circle cx="12" cy="16.6" r="1.3" fill="#1f1f1f" />
+    </svg>
+  )
+}

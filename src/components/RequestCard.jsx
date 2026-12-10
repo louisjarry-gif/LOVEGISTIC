@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { StatusBadge } from './ui.jsx'
+import { DeliveryIcon, PickupIcon, RequestSteps } from './Icons.jsx'
 import { fmtDateTime, personName } from '../lib/format'
 
 export default function RequestCard({ r, sites, profiles, actions }) {
@@ -14,9 +15,10 @@ export default function RequestCard({ r, sites, profiles, actions }) {
           <StatusBadge status={r.status} />
         </div>
         <div className="request-meta">
-          {r.has_delivery && <span>🚚 {fmtDateTime(r.delivery_at)}{ds && ` · ${ds.name}`}{r.delivery_installation && ' · installation'}</span>}
-          {r.has_pickup && <span>📦 {fmtDateTime(r.pickup_at)}{ps && ` · ${ps.name}`}{r.pickup_uninstallation && ' · désinstallation'}</span>}
+          {r.has_delivery && <span><DeliveryIcon size={18} /> {fmtDateTime(r.delivery_at)}{ds && ` · ${ds.name}`}{r.delivery_installation && ' · installation'}</span>}
+          {r.has_pickup && <span><PickupIcon size={18} /> {fmtDateTime(r.pickup_at)}{ps && ` · ${ps.name}`}{r.pickup_uninstallation && ' · désinstallation'}</span>}
           <span className="muted">{r.request_lines?.length || 0} réf. · {nb} pièces · par {personName(profiles?.[r.created_by])} · {r.period_mode === 'periode' ? 'période' : 'ponctuelle'}</span>
+          <RequestSteps status={r.status} hasDelivery={r.has_delivery} />
           {r.modified_since_ack && <span className="tag-warn">Modifiée depuis la prise en compte</span>}
         </div>
       </Link>

@@ -14,8 +14,8 @@ function Badge({ height = 40 }) {
       <path d="M24 30 Q120 14 216 30 L216 72 Q120 88 24 72 Z" fill="none" stroke="url(#sbGold)" strokeWidth="1.4" />
       <circle cx="120" cy="13" r="11" fill="#c8102e" stroke="url(#sbGold)" strokeWidth="3" />
       <path d="M120 5.5 l2.2 4.6 5 .6 -3.7 3.4 1 5 -4.5-2.5 -4.5 2.5 1-5 -3.7-3.4 5-.6 z" fill="url(#sbGold)" />
-      <text x="120" y="61" textAnchor="middle" fill="#fff" fontFamily="'Playfair Display', Georgia, 'Times New Roman', serif"
-        fontWeight="700" fontSize="31" letterSpacing="2.5" fontStyle="italic">Super Bock</text>
+      <text x="120" y="62" textAnchor="middle" fill="#fff" fontFamily="'Playfair Display', Georgia, 'Times New Roman', serif"
+        fontWeight="900" fontSize="26" letterSpacing="1">SUPER BOCK</text>
     </svg>
   )
 }
