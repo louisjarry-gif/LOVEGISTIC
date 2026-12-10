@@ -1,0 +1,277 @@
+import { useEffect, useMemo, useState, useCallback } from 'react'
+import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom'
+import { supabase, q, humanError } from '../lib/supabase'
+import { useStock, loadSites } from '../lib/data'
+import { cart, useCart } from '../lib/cart'
+import { articleName, toLocalInput, fromLocalInput, unitCode, STATUS } from '../lib/format'
+import { Field, ErrorBox, Loading, Thumb, StatusBadge } from '../components/ui.jsx'
+import SitePicker from '../components/SitePicker.jsx'
+import ArticleSearch from '../components/ArticleSearch.jsx'
+
+const EMPTY = {
+  title: '', period_mode: 'periode', has_delivery: true, has_pickup: true,
+  delivery_site_id: null, delivery_at: '', delivery_installation: true, delivery_comment: '',
+  pickup_site_id: null, pickup_at: '', pickup_uninstallation: true, pickup_comment: '', comments: '',
+}
+
+export default function RequestEdit() {
+  const { id } = useParams()
+  const [params] = useSearchParams()
+  const fromId = params.get('from')
+  const nav = useNavigate()
+  const { data: stock } = useStock()
+  const cartLines = useCart()
+  const [sites, setSites] = useState(null)
+  const [h, setH] = useState(EMPTY)
+  const [lines, setLines] = useState(null)
+  const [existing, setExisting] = useState(null)
+  const [sameSite, setSameSite] = useState(true)
+  const [conflicts, setConflicts] = useState([])
+  const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const reloadSites = useCallback(() => loadSites().then(setSites), [])
+  useEffect(() => { reloadSites() }, [reloadSites])
+
+  // Chargement : demande existante, duplication ou panier
+  useEffect(() => {
+    (async () => {
+      const src = id || fromId
+      if (!src) { setLines(cart.get().map((l) => ({ ...l }))); return }
+      const r = await q(supabase.from('requests').select('*, request_lines(*)').eq('id', src).single())
+      const header = {}
+      for (const k of Object.keys(EMPTY)) header[k] = r[k] ?? EMPTY[k]
+      header.delivery_at = toLocalInput(r.delivery_at)
+      header.pickup_at = toLocalInput(r.pickup_at)
+      const ls = r.request_lines.filter((l) => !l.added_at_return).sort((a, b) => a.position - b.position)
+        .map((l) => ({ article_id: l.article_id, unit_id: l.unit_id, qty_delivery: l.qty_delivery, qty_pickup: l.qty_pickup, comment: l.comment || '' }))
+      if (id) { setExisting(r) } else {
+        header.title = r.title + ' (copie)'
+        header.delivery_at = ''; header.pickup_at = ''
+        ls.forEach((l) => { l.unit_id = null })
+      }
+      setSameSite(!r.pickup_site_id || r.pickup_site_id === r.delivery_site_id)
+      setH(header)
+      setLines(mergeLines(ls))
+    })().catch((e) => setError(e.message))
+  }, [id, fromId])
+
+  // Sans demande existante, les lignes suivent le panier
+  useEffect(() => {
+    if (!id && !fromId && lines) setLines(cartLines.map((l) => ({ ...l })))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cartLines])
+
+  const set = (k, v) => setH((x) => ({ ...x, [k]: v }))
+  const editingCart = !id && !fromId
+
+  function updateLine(i, patch) {
+    const next = lines.map((l, j) => (j === i ? { ...l, ...patch } : l))
+    setLines(next)
+    if (editingCart) syncCart(next)
+  }
+  function removeLine(i) {
+    const next = lines.filter((_, j) => j !== i)
+    setLines(next)
+    if (editingCart) syncCart(next)
+  }
+  function addArticle(a) {
+    const next = mergeLines([...lines, { article_id: a.id, unit_id: null, qty_delivery: 1, qty_pickup: h.has_pickup ? 1 : 0, comment: '' }])
+    setLines(next)
+    if (editingCart) syncCart(next)
+  }
+
+  const payloadLines = useMemo(() => (lines || []).map((l) => ({
+    ...l,
+    qty_delivery: h.has_delivery ? +l.qty_delivery || 0 : 0,
+    qty_pickup: h.has_pickup ? +l.qty_pickup || 0 : 0,
+  })).filter((l) => l.qty_delivery > 0 || l.qty_pickup > 0), [lines, h.has_delivery, h.has_pickup])
+
+  const header = useMemo(() => ({
+    ...h,
+    delivery_at: h.has_delivery ? fromLocalInput(h.delivery_at) : null,
+    pickup_at: h.has_pickup ? fromLocalInput(h.pickup_at) : null,
+    delivery_site_id: h.has_delivery ? h.delivery_site_id : null,
+    pickup_site_id: h.has_pickup ? (sameSite && h.has_delivery ? h.delivery_site_id : h.pickup_site_id) : null,
+  }), [h, sameSite])
+
+  // Vérification de disponibilité en direct
+  useEffect(() => {
+    if (!h.has_delivery || payloadLines.length === 0) { setConflicts([]); return }
+    const t = setTimeout(async () => {
+      const { data, error } = await supabase.rpc('check_availability', {
+        p_lines: payloadLines, p_delivery_at: header.delivery_at, p_pickup_at: header.pickup_at,
+        p_has_pickup: h.has_pickup, p_exclude: id || null,
+      })
+      if (!error) setConflicts(data || [])
+    }, 400)
+    return () => clearTimeout(t)
+  }, [payloadLines, header.delivery_at, header.pickup_at, h.has_delivery, h.has_pickup, id])
+
+  function validate(submit) {
+    if (!h.title.trim()) return 'Donne un nom à la demande (ex. : nom de l\'évènement).'
+    if (!h.has_delivery && !h.has_pickup) return 'Coche au moins « Livraison » ou « Récupération ».'
+    if (payloadLines.length === 0) return 'Ajoute au moins un article.'
+    if (h.has_delivery && !header.delivery_site_id) return 'Choisis le site de livraison.'
+    if (h.has_pickup && !header.pickup_site_id) return 'Choisis le site de récupération.'
+    if (submit || h.period_mode === 'periode') {
+      if (h.has_delivery && !header.delivery_at) return 'Indique la date et l\'heure de livraison.'
+      if (h.has_pickup && h.period_mode === 'periode' && !header.pickup_at) return 'Indique la date et l\'heure de récupération (ou choisis « ponctuelle »).'
+      if (!h.has_delivery && h.has_pickup && !header.pickup_at) return 'Indique la date et l\'heure de récupération.'
+    }
+    if (header.delivery_at && header.pickup_at && header.pickup_at < header.delivery_at) return 'La récupération doit être après la livraison.'
+    if (conflicts.length > 0) return 'Certains articles ne sont pas disponibles sur la période : voir les conflits en rouge.'
+    return null
+  }
+
+  async function save(submit) {
+    const v = validate(submit)
+    if (v) { setError(v); window.scrollTo({ top: 0, behavior: 'smooth' }); return }
+    setBusy(true); setError(null)
+    const { data, error } = await supabase.rpc('save_request', { p_id: id || null, p_header: header, p_lines: payloadLines, p_submit: submit })
+    setBusy(false)
+    if (error) { setError(humanError(error)); window.scrollTo({ top: 0, behavior: 'smooth' }); return }
+    if (editingCart) cart.clear()
+    nav('/demandes/' + data)
+  }
+
+  if (!stock || !sites || !lines) return <div className="page"><ErrorBox error={error} /><Loading /></div>
+
+  const conflictFor = (l) => conflicts.find((c) => c.article_id === l.article_id && (c.unit_id ? c.unit_id === l.unit_id : !l.unit_id))
+  const ackWarning = existing && ['en_preparation', 'preparee'].includes(existing.status)
+  const canReserve = !existing || existing.status === 'reservation'
+
+  return (
+    <div className="page narrow">
+      <div className="page-head">
+        <h1>{id ? `Modifier la demande #${existing?.number}` : fromId ? 'Nouvelle demande (copie)' : 'Nouvelle demande'}</h1>
+        {existing && <StatusBadge status={existing.status} />}
+      </div>
+      {ackWarning && (
+        <div className="warn-box">
+          ⚠️ Keemia a déjà {existing.status === 'preparee' ? 'préparé' : 'pris en compte'} cette demande. Si tu l'enregistres, elle repassera
+          au statut « {STATUS.en_demande.label} » et Keemia devra refaire la préparation{existing.status === 'preparee' ? ' (le matériel préparé sera remis en stock)' : ''}.
+        </div>
+      )}
+      <ErrorBox error={error} />
+
+      <div className="card">
+        <Field label="Nom de la demande / de l'évènement" required>
+          <input value={h.title} onChange={(e) => set('title', e.target.value)} placeholder="Ex. : Festival Woodstower 2027" />
+        </Field>
+        <div className="toggle-row">
+          <label className="check"><input type="checkbox" checked={h.has_delivery} onChange={(e) => set('has_delivery', e.target.checked)} /> 🚚 Livraison</label>
+          <label className="check"><input type="checkbox" checked={h.has_pickup} onChange={(e) => set('has_pickup', e.target.checked)} /> 📦 Récupération</label>
+        </div>
+        <div className="segmented">
+          <button type="button" className={h.period_mode === 'periode' ? 'active' : ''} onClick={() => set('period_mode', 'periode')}>
+            Période connue<small>Le matériel est réservé entre la livraison et la récupération</small>
+          </button>
+          <button type="button" className={h.period_mode === 'ponctuelle' ? 'active' : ''} onClick={() => set('period_mode', 'ponctuelle')}>
+            Ponctuelle<small>Simple sortie ou entrée de stock, sans date de fin connue</small>
+          </button>
+        </div>
+      </div>
+
+      {h.has_delivery && (
+        <div className="card">
+          <h3>🚚 Livraison</h3>
+          <SitePicker sites={sites} value={h.delivery_site_id} onChange={(v) => set('delivery_site_id', v)} onSitesChanged={reloadSites} />
+          <div className="row2">
+            <Field label="Date et heure de livraison" required={h.period_mode === 'periode'}>
+              <input type="datetime-local" value={h.delivery_at} onChange={(e) => set('delivery_at', e.target.value)} />
+            </Field>
+            <Field label="Installation">
+              <select value={h.delivery_installation ? '1' : '0'} onChange={(e) => set('delivery_installation', e.target.value === '1')}>
+                <option value="1">Oui, installation par Keemia</option>
+                <option value="0">Non, le site s'en charge</option>
+              </select>
+            </Field>
+          </div>
+          <Field label="Commentaire livraison"><textarea rows={2} value={h.delivery_comment} onChange={(e) => set('delivery_comment', e.target.value)} /></Field>
+        </div>
+      )}
+
+      {h.has_pickup && (
+        <div className="card">
+          <h3>📦 Récupération</h3>
+          {h.has_delivery && <label className="check"><input type="checkbox" checked={sameSite} onChange={(e) => setSameSite(e.target.checked)} /> Même site que la livraison</label>}
+          {(!sameSite || !h.has_delivery) && <SitePicker sites={sites} value={h.pickup_site_id} onChange={(v) => set('pickup_site_id', v)} onSitesChanged={reloadSites} />}
+          <div className="row2">
+            <Field label="Date et heure de récupération" required={h.period_mode === 'periode'}>
+              <input type="datetime-local" value={h.pickup_at} onChange={(e) => set('pickup_at', e.target.value)} />
+            </Field>
+            <Field label="Désinstallation">
+              <select value={h.pickup_uninstallation ? '1' : '0'} onChange={(e) => set('pickup_uninstallation', e.target.value === '1')}>
+                <option value="1">Oui, désinstallation par Keemia</option>
+                <option value="0">Non, le site s'en charge</option>
+              </select>
+            </Field>
+          </div>
+          <Field label="Commentaire récupération"><textarea rows={2} value={h.pickup_comment} onChange={(e) => set('pickup_comment', e.target.value)} /></Field>
+        </div>
+      )}
+
+      <div className="card">
+        <h3>Matériel</h3>
+        {h.has_delivery && h.has_pickup && <p className="muted small">Indique ce qui sera livré et ce qui doit revenir (ex. : les consommables ne reviennent pas forcément).</p>}
+        <div className="lines">
+          {lines.length === 0 && <p className="muted">Aucun article. <Link to="/superbock">Parcourir le stock</Link> ou utilise la recherche ci-dessous.</p>}
+          {lines.map((l, i) => {
+            const a = stock.byId[l.article_id]
+            if (!a) return null
+            const u = l.unit_id ? stock.unitById[l.unit_id] : null
+            const c = conflictFor(l)
+            return (
+              <div key={i} className={'line' + (c ? ' conflict' : '')}>
+                <Thumb photos={u?.photos?.length ? u.photos : a.photos} size={48} />
+                <div className="grow">
+                  <strong>{articleName(a)}</strong>
+                  <div className="muted small">{u ? unitCode(a, u) : a.reference} · {a.total} en stock</div>
+                  {c && (
+                    <div className="conflict-msg">
+                      {c.unit_id ? 'Cette pièce est déjà prise ou indisponible sur la période.' : `Disponible sur la période : ${c.available} (demandé : ${c.requested}).`}
+                      {c.conflicts?.length > 0 && <> Déjà réservé par : {c.conflicts.map((x, k) => (
+                        <span key={k}><Link to={`/demandes/${x.request_id}`} target="_blank">#{x.number} {x.title}</Link> ({x.qty}) créée par {x.creator || x.creator_email}{k < c.conflicts.length - 1 ? ', ' : ''}</span>
+                      ))}</>}
+                    </div>
+                  )}
+                </div>
+                <div className="qtys">
+                  {h.has_delivery && <label>Livrer<input type="number" min="0" disabled={!!u} value={l.qty_delivery} onChange={(e) => updateLine(i, { qty_delivery: e.target.value })} /></label>}
+                  {h.has_pickup && <label>Récupérer<input type="number" min="0" disabled={!!u && h.has_delivery} value={l.qty_pickup} onChange={(e) => updateLine(i, { qty_pickup: e.target.value })} /></label>}
+                </div>
+                <button type="button" className="icon-btn" onClick={() => removeLine(i)} title="Retirer">🗑</button>
+              </div>
+            )
+          })}
+        </div>
+        <ArticleSearch stock={stock} onPick={addArticle} />
+      </div>
+
+      <div className="card">
+        <Field label="Commentaires généraux"><textarea rows={3} value={h.comments} onChange={(e) => set('comments', e.target.value)} /></Field>
+      </div>
+
+      <div className="actions sticky-actions">
+        <button className="btn ghost" onClick={() => nav(-1)}>Annuler</button>
+        {canReserve && <button className="btn" disabled={busy} onClick={() => save(false)} title="Bloque le matériel sans envoyer la demande à Keemia">Enregistrer en pré-réservation</button>}
+        <button className="btn primary" disabled={busy} onClick={() => save(true)}>{existing && existing.status !== 'reservation' ? 'Enregistrer les modifications' : 'Envoyer la demande à Keemia'}</button>
+      </div>
+    </div>
+  )
+}
+
+function mergeLines(ls) {
+  const out = []
+  for (const l of ls) {
+    const j = out.findIndex((o) => o.article_id === l.article_id && !o.unit_id && !l.unit_id)
+    if (j >= 0) out[j] = { ...out[j], qty_delivery: +out[j].qty_delivery + +l.qty_delivery, qty_pickup: +out[j].qty_pickup + +l.qty_pickup }
+    else out.push({ ...l })
+  }
+  return out
+}
+
+function syncCart(lines) {
+  cart.set(lines)
+}

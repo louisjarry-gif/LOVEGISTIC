@@ -1,0 +1,246 @@
+import { useEffect, useState } from 'react'
+import { useParams, useNavigate, Link } from 'react-router-dom'
+import { supabase, q, humanError } from '../lib/supabase'
+import { loadStock, loadProfiles } from '../lib/data'
+import { useAsync } from '../lib/useAsync'
+import { uploadPhoto } from '../lib/upload'
+import { CATEGORIES, STATES, fmtDateTime, personName, unitCode, stateLabel } from '../lib/format'
+import { Loading, ErrorBox, Field, Thumb } from '../components/ui.jsx'
+
+const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0 }
+
+export default function ArticleEdit() {
+  const { id } = useParams()
+  const isNew = id === 'nouveau'
+  const nav = useNavigate()
+  const { data, error: loadError, reload } = useAsync(async () => {
+    const stock = await loadStock()
+    if (isNew) return { stock, a: null, movements: [], profiles: {} }
+    const [movements, profiles] = await Promise.all([
+      q(supabase.from('stock_movements').select('*, requests(number, title)').eq('article_id', id).order('created_at', { ascending: false }).limit(200)),
+      loadProfiles(),
+    ])
+    return { stock, a: stock.byId[id], movements, profiles }
+  }, [id])
+  const [f, setF] = useState(null)
+  const [note, setNote] = useState('')
+  const [error, setError] = useState(null)
+  const [msg, setMsg] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!data) return
+    const a = data.a
+    setF(a ? { ...NEW, ...a, dluo: a.dluo || '', alert_threshold: a.alert_threshold ?? '' } : { ...NEW })
+  }, [data])
+
+  if (!data || !f) return <div className="page"><ErrorBox error={loadError} /><Loading /></div>
+  const a = data.a
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const subcats = [...new Set(data.stock.list.filter((x) => x.category === f.category).map((x) => x.subcategory))].sort()
+
+  async function save(e) {
+    e.preventDefault(); setBusy(true); setError(null); setMsg(null)
+    try {
+      const payload = {
+        reference: f.reference.trim().toUpperCase(), name_fr: f.name_fr, name_en: f.name_en, name_pt: f.name_pt,
+        category: f.category, subcategory: f.subcategory.trim().toUpperCase(), conditioning: f.conditioning, comment: f.comment, instruction: f.instruction,
+        dluo: f.dluo || null, alert_threshold: f.alert_threshold === '' ? null : +f.alert_threshold, updated_at: new Date().toISOString(),
+      }
+      if (!a?.individualized) Object.assign(payload, { qty_good: +f.qty_good || 0, qty_medium: +f.qty_medium || 0, qty_bad: +f.qty_bad || 0, qty_hs: +f.qty_hs || 0 })
+      if (isNew) {
+        const created = await q(supabase.from('articles').insert(payload).select().single())
+        await supabase.rpc('log_adjustment', { p_article: created.id, p_before: {}, p_after: { bon: payload.qty_good, moyen: payload.qty_medium, mauvais: payload.qty_bad, hs: payload.qty_hs }, p_note: 'Création de l\'article' })
+        nav(`/stock/${created.id}`, { replace: true })
+        return
+      }
+      await q(supabase.from('articles').update(payload).eq('id', a.id))
+      if (!a.individualized) {
+        await supabase.rpc('log_adjustment', { p_article: a.id,
+          p_before: { bon: a.qty_good, moyen: a.qty_medium, mauvais: a.qty_bad, hs: a.qty_hs },
+          p_after: { bon: payload.qty_good, moyen: payload.qty_medium, mauvais: payload.qty_bad, hs: payload.qty_hs }, p_note: note || 'Ajustement manuel' })
+      }
+      setNote(''); setMsg('Article enregistré.'); reload()
+    } catch (err) { setError(err.message) } finally { setBusy(false) }
+  }
+
+  async function addPhotos(files, unit) {
+    setBusy(true); setError(null)
+    try {
+      const existing = unit ? unit.photos.length : a.photos.length
+      let i = 0
+      for (const file of files) {
+        const url = await uploadPhoto(file, `articles/${a.id}`)
+        await q(supabase.from('photos').insert({ article_id: unit ? null : a.id, unit_id: unit?.id || null, url, position: existing + i++ }))
+      }
+      reload()
+    } catch (err) { setError(humanError(err)) } finally { setBusy(false) }
+  }
+  async function delPhoto(p) {
+    if (!window.confirm('Supprimer cette photo ?')) return
+    await supabase.from('photos').delete().eq('id', p.id)
+    const m = p.url.match(/\/object\/public\/photos\/(.+)$/)
+    if (m) await supabase.storage.from('photos').remove([m[1]])
+    reload()
+  }
+  async function makeCover(p, list) {
+    await Promise.all(list.map((x) => supabase.from('photos').update({ position: x.id === p.id ? 0 : x.position + 1 }).eq('id', x.id)))
+    reload()
+  }
+  async function individualize() {
+    const n = a.qty_good + a.qty_medium + a.qty_bad + a.qty_hs
+    if (!window.confirm(`Créer ${n} pièces individuelles (${a.reference}-001 à -${String(n).padStart(3, '0')}) à partir des quantités actuelles ?`)) return
+    const { error } = await supabase.rpc('individualize_article', { p_article: a.id })
+    if (error) setError(humanError(error)); else reload()
+  }
+  async function updateUnit(u, patch) {
+    await supabase.from('article_units').update(patch).eq('id', u.id)
+    if (patch.state && patch.state !== u.state) await supabase.from('stock_movements').insert({ article_id: a.id, unit_id: u.id, kind: 'ajustement', state: patch.state, qty: 0, note: `État ${stateLabel(u.state)} → ${stateLabel(patch.state)}` })
+    reload()
+  }
+  async function addUnit() {
+    const num = Math.max(0, ...a.units.map((u) => u.num)) + 1
+    if (num > 999) return
+    await supabase.from('article_units').insert({ article_id: a.id, num, state: 'bon' })
+    await supabase.from('stock_movements').insert({ article_id: a.id, kind: 'ajustement', state: 'bon', qty: 1, note: `Nouvelle pièce ${unitCode(a, { num })}` })
+    reload()
+  }
+  async function removeUnit(u) {
+    if (!window.confirm(`Retirer définitivement ${unitCode(a, u)} du stock ?`)) return
+    await supabase.from('article_units').update({ active: false }).eq('id', u.id)
+    await supabase.from('stock_movements').insert({ article_id: a.id, unit_id: u.id, kind: 'ajustement', state: u.state, qty: -1, note: 'Pièce retirée du stock' })
+    reload()
+  }
+  async function archive() {
+    if (!window.confirm('Archiver cet article ? Il ne sera plus visible dans le stock.')) return
+    await supabase.from('articles').update({ active: false }).eq('id', a.id)
+    nav('/stock')
+  }
+
+  return (
+    <div className="page narrow">
+      <Link to="/stock" className="link">← Stock</Link>
+      <h1>{isNew ? 'Nouvel article' : f.name_fr}</h1>
+      <ErrorBox error={error} />
+      {msg && <div className="info-box">{msg}</div>}
+
+      <form onSubmit={save} className="card form">
+        <div className="row2">
+          <Field label="Référence" required><input value={f.reference} onChange={set('reference')} required /></Field>
+          <Field label="Seuil d'alerte" hint="Alerte quand le stock disponible descend à ce niveau"><input type="number" min="0" value={f.alert_threshold} onChange={set('alert_threshold')} /></Field>
+        </div>
+        <Field label="Nom (FR)" required><input value={f.name_fr} onChange={set('name_fr')} required /></Field>
+        <div className="row2">
+          <Field label="Nom (EN)"><input value={f.name_en} onChange={set('name_en')} /></Field>
+          <Field label="Nom (PT)"><input value={f.name_pt} onChange={set('name_pt')} /></Field>
+        </div>
+        <div className="row2">
+          <Field label="Catégorie">
+            <select value={f.category} onChange={set('category')}>{Object.entries(CATEGORIES).map(([k, v]) => <option key={k} value={k}>{v.fr}</option>)}</select>
+          </Field>
+          <Field label="Sous-catégorie">
+            <input list="subcats" value={f.subcategory} onChange={set('subcategory')} />
+            <datalist id="subcats">{subcats.map((s) => <option key={s} value={s} />)}</datalist>
+          </Field>
+        </div>
+        {!a?.individualized && (
+          <>
+            <div className="state-inputs">
+              <label>Bon<input type="number" min="0" value={f.qty_good} onChange={set('qty_good')} /></label>
+              <label>Moyen<input type="number" min="0" value={f.qty_medium} onChange={set('qty_medium')} /></label>
+              <label>Mauvais<input type="number" min="0" value={f.qty_bad} onChange={set('qty_bad')} /></label>
+              <label>HS<input type="number" min="0" value={f.qty_hs} onChange={set('qty_hs')} /></label>
+            </div>
+            {!isNew && <Field label="Motif si tu changes les quantités"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex. : inventaire, casse, réassort…" /></Field>}
+          </>
+        )}
+        <Field label="Conditionnement / état / DLUO"><input value={f.conditioning} onChange={set('conditioning')} /></Field>
+        <Field label="DLUO (date)"><input type="date" value={f.dluo} onChange={set('dluo')} /></Field>
+        <Field label="Commentaire (visible par le client)"><textarea rows={2} value={f.comment} onChange={set('comment')} /></Field>
+        <Field label="Instruction"><textarea rows={2} value={f.instruction} onChange={set('instruction')} /></Field>
+        <div className="actions">
+          {!isNew && <button type="button" className="btn ghost" onClick={archive}>Archiver</button>}
+          <button className="btn primary" disabled={busy}>Enregistrer</button>
+        </div>
+      </form>
+
+      {!isNew && (
+        <>
+          <div className="card">
+            <h3>Photos d'illustration</h3>
+            <PhotoGrid photos={a.photos} onDelete={delPhoto} onCover={(p) => makeCover(p, a.photos)} />
+            <label className="btn small">📷 Ajouter des photos<input type="file" accept="image/*" multiple hidden onChange={(e) => addPhotos([...e.target.files])} /></label>
+          </div>
+
+          <div className="card">
+            <h3>Pièces individuelles</h3>
+            {!a.individualized ? (
+              <>
+                <p className="muted">Individualiser crée une fiche par pièce (ex. {a.reference}-001), chacune avec son état et ses photos. Le client pourra choisir une pièce précise.</p>
+                <button className="btn" onClick={individualize}>Individualiser cet article</button>
+              </>
+            ) : (
+              <>
+                {a.units.map((u) => (
+                  <div key={u.id} className="unit-edit">
+                    <div className="unit-edit-head">
+                      <strong>{unitCode(a, u)}</strong>
+                      <select value={u.state} onChange={(e) => updateUnit(u, { state: e.target.value })}>{STATES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}</select>
+                      <span className={u.in_stock ? 'tag ok' : 'tag'}>{u.in_stock ? 'En stock' : 'Sortie'}</span>
+                      <button className="icon-btn" title="Retirer du stock" onClick={() => removeUnit(u)}>🗑</button>
+                    </div>
+                    <input className="small-input" defaultValue={u.comment} placeholder="Commentaire (rayure, pièce manquante…)" onBlur={(e) => e.target.value !== u.comment && updateUnit(u, { comment: e.target.value })} />
+                    <PhotoGrid photos={u.photos} onDelete={delPhoto} small />
+                    <label className="btn small ghost">📷 Photo<input type="file" accept="image/*" multiple hidden onChange={(e) => addPhotos([...e.target.files], u)} /></label>
+                  </div>
+                ))}
+                <button className="btn small" onClick={addUnit}>+ Ajouter une pièce</button>
+              </>
+            )}
+          </div>
+
+          <div className="card">
+            <h3>Historique des mouvements</h3>
+            {data.movements.length === 0 ? <p className="muted">Aucun mouvement.</p> : (
+              <div className="table-wrap">
+                <table className="table small">
+                  <thead><tr><th>Date</th><th>Type</th><th>Pièce / état</th><th className="num">Qté</th><th>Demande</th><th>Par</th><th>Note</th></tr></thead>
+                  <tbody>
+                    {data.movements.map((m) => (
+                      <tr key={m.id}>
+                        <td>{fmtDateTime(m.created_at)}</td>
+                        <td>{m.kind.replace('_', ' ')}</td>
+                        <td>{m.unit_id && data.stock.unitById[m.unit_id] ? unitCode(a, data.stock.unitById[m.unit_id]) + ' ' : ''}{m.state ? stateLabel(m.state) : ''}</td>
+                        <td className="num">{m.qty > 0 ? '+' : ''}{m.qty}</td>
+                        <td>{m.request_id ? <Link to={`/demandes/${m.request_id}`}>#{m.requests?.number}</Link> : ''}</td>
+                        <td>{personName(data.profiles[m.user_id])}</td>
+                        <td>{m.note}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function PhotoGrid({ photos, onDelete, onCover, small }) {
+  if (!photos.length) return <p className="muted small">Aucune photo.</p>
+  return (
+    <div className={'photo-grid' + (small ? ' small' : '')}>
+      {photos.map((p, i) => (
+        <div key={p.id} className="photo-item">
+          <a href={p.url} target="_blank" rel="noreferrer"><Thumb photos={[p]} size={small ? 64 : 110} /></a>
+          <div className="photo-actions">
+            {onCover && i > 0 && <button type="button" className="link small" onClick={() => onCover(p)}>Principale</button>}
+            <button type="button" className="link small" onClick={() => onDelete(p)}>Supprimer</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}

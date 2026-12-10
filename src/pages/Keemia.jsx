@@ -1,0 +1,58 @@
+import { useMemo } from 'react'
+import { Link } from 'react-router-dom'
+import { loadRequests, loadSites, loadProfiles, loadStock } from '../lib/data'
+import { useAsync } from '../lib/useAsync'
+import { STATUS } from '../lib/format'
+import { Loading, ErrorBox } from '../components/ui.jsx'
+import RequestCard from '../components/RequestCard.jsx'
+
+const COLUMNS = [
+  { status: 'en_demande', todo: 'À prendre en compte' },
+  { status: 'en_preparation', todo: 'À préparer' },
+  { status: 'preparee', todo: 'À livrer' },
+  { status: 'livree', todo: 'Sur site (à récupérer)' },
+  { status: 'recuperee', todo: 'Retour à contrôler' },
+]
+
+export default function Keemia() {
+  const { data, error } = useAsync(async () => {
+    const [requests, sites, profiles, stock] = await Promise.all([loadRequests(['reservation', ...COLUMNS.map((c) => c.status)]), loadSites(), loadProfiles(), loadStock()])
+    return { requests, sites: Object.fromEntries(sites.map((s) => [s.id, s])), profiles, alerts: stock.list.filter((a) => a.alert) }
+  })
+  const byStatus = useMemo(() => {
+    const g = {}
+    for (const r of data?.requests || []) (g[r.status] ||= []).push(r)
+    return g
+  }, [data])
+
+  if (!data) return <div className="page"><ErrorBox error={error} /><Loading /></div>
+  const today = new Date(); today.setHours(0, 0, 0, 0)
+  const week = new Date(today.getTime() + 7 * 864e5)
+  const soon = data.requests.filter((r) => r.status !== 'reservation' && [r.delivery_at, r.pickup_at].some((d) => d && new Date(d) >= today && new Date(d) < week))
+
+  return (
+    <div className="page">
+      <h1>Logistique Keemia</h1>
+      <div className="kpis">
+        {COLUMNS.map((c) => <a key={c.status} href={`#col-${c.status}`} className="kpi" style={{ borderColor: STATUS[c.status].color }}><b>{byStatus[c.status]?.length || 0}</b><span>{c.todo}</span></a>)}
+        <div className="kpi" style={{ borderColor: STATUS.reservation.color }}><b>{byStatus.reservation?.length || 0}</b><span>Pré-réservations SuperBock</span></div>
+        <Link to="/stock" className="kpi" style={{ borderColor: '#dc2626' }}><b>{data.alerts.length}</b><span>Alertes de stock</span></Link>
+      </div>
+      {soon.length > 0 && (
+        <section>
+          <h2>Cette semaine</h2>
+          <div className="list">{soon.map((r) => <RequestCard key={r.id} r={r} sites={data.sites} profiles={data.profiles} />)}</div>
+        </section>
+      )}
+      <div className="board">
+        {COLUMNS.map((c) => (
+          <section key={c.status} id={`col-${c.status}`} className="board-col">
+            <h3 style={{ borderColor: STATUS[c.status].color }}>{c.todo} <small>{byStatus[c.status]?.length || 0}</small></h3>
+            {(byStatus[c.status] || []).map((r) => <RequestCard key={r.id} r={r} sites={data.sites} profiles={data.profiles} />)}
+            {!byStatus[c.status]?.length && <p className="muted small">Rien pour l'instant.</p>}
+          </section>
+        ))}
+      </div>
+    </div>
+  )
+}
