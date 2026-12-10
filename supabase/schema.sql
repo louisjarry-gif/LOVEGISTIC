@@ -279,7 +279,9 @@ create policy p_profiles_update_self on public.profiles for update to authentica
 create or replace function public.protect_role() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  if (new.role is distinct from old.role or new.active is distinct from old.active) and not public.is_admin() then
+  -- auth.uid() is null for the server (service key) and the SQL editor: allowed
+  if (new.role is distinct from old.role or new.active is distinct from old.active)
+     and auth.uid() is not null and not public.is_admin() then
     raise exception 'Seul un administrateur peut changer un rôle';
   end if;
   return new;
