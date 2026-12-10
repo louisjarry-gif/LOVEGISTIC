@@ -484,3 +484,4 @@ h1, h2, h2.cat-title { font-family: 'Oswald', 'Arial Narrow', sans-serif; font-w
 .subcat-new { display: flex; gap: .35rem; align-items: center; }
 .subcat-new input { flex: 1; min-width: 0; }
 .subcat-chip.add input { min-width: 140px; }
+.dtp-chip:disabled { opacity: .3; cursor: not-allowed; border-color: var(--line); }

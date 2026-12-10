@@ -79,7 +79,7 @@ export default function InboundEdit() {
       <p className="muted">Préviens Keemia du matériel qui va arriver au dépôt. À la réception, Keemia contrôle et l'intègre au stock, et tu es notifié.</p>
       <ErrorBox error={error} />
       <div className="card">
-        <Field label="Arrivée prévue au dépôt" required><DateTimePicker value={h.delivery_at} onChange={(v) => setH({ ...h, delivery_at: v })} /></Field>
+        <Field label="Arrivée prévue au dépôt" required><DateTimePicker slots={[[570, 750], [840, 1080]]} value={h.delivery_at} onChange={(v) => setH({ ...h, delivery_at: v })} /><span className="muted small">Créneaux de réception : 9h30-12h30 et 14h-18h</span></Field>
         <Field label="Titre" required hint={titleTouched ? null : 'Rempli automatiquement, modifiable'}><input value={title} onChange={(e) => { setTitleTouched(true); setH({ ...h, title: e.target.value }) }} /></Field>
         <div className="row3">
           <Field label="Nombre de colis"><input type="number" min="0" inputMode="numeric" value={h.parcels} onChange={(e) => setH({ ...h, parcels: e.target.value })} /></Field>

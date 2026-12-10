@@ -14,7 +14,8 @@ const fmt = ({ y, mo, d, h, mi }) => `${y}-${pad(mo + 1)}-${pad(d)}T${pad(h)}:${
 const HOURS = Array.from({ length: 24 }, (_, i) => i)
 const MINUTES = [0, 15, 30, 45]
 
-export default function DateTimePicker({ value, onChange, placeholder = 'Choisir la date et l\'heure' }) {
+// slots (facultatif) : créneaux autorisés en minutes depuis minuit, ex. [[570, 750], [840, 1080]] = 9h30-12h30 et 14h-18h
+export default function DateTimePicker({ value, onChange, placeholder = 'Choisir la date et l\'heure', slots }) {
   const [open, setOpen] = useState(false)
   const p = parse(value)
   const label = p
@@ -25,14 +26,17 @@ export default function DateTimePicker({ value, onChange, placeholder = 'Choisir
       <button type="button" className={'dt-field' + (p ? '' : ' empty')} onClick={() => setOpen(true)}>
         <span aria-hidden>📅</span> <span data-no-translate={p ? '' : undefined}>{p ? label : placeholder}</span>
       </button>
-      {open && createPortal(<PickerModal value={p} onClose={() => setOpen(false)} onPick={(v) => { onChange(v ? fmt(v) : ''); setOpen(false) }} />, document.querySelector('.lang-root') || document.body)}
+      {open && createPortal(<PickerModal value={p} slots={slots} onClose={() => setOpen(false)} onPick={(v) => { onChange(v ? fmt(v) : ''); setOpen(false) }} />, document.querySelector('.lang-root') || document.body)}
     </>
   )
 }
 
-function PickerModal({ value, onClose, onPick }) {
+function PickerModal({ value, onClose, onPick, slots }) {
+  const ok = (h, m) => !slots || slots.some(([a, b]) => h * 60 + m >= a && h * 60 + m <= b)
+  const hours = HOURS.filter((h) => MINUTES.some((m) => ok(h, m)))
+  const firstOk = (h) => MINUTES.find((m) => ok(h, m))
   const now = new Date()
-  const init = value || { y: now.getFullYear(), mo: now.getMonth(), d: now.getDate(), h: 9, mi: 0 }
+  const init = value || { y: now.getFullYear(), mo: now.getMonth(), d: now.getDate(), h: hours.includes(9) ? 9 : hours[0], mi: firstOk(hours.includes(9) ? 9 : hours[0]) }
   const [sel, setSel] = useState(value ? init : { ...init, d: null })
   const [start, setStart] = useState({ y: init.y, mo: init.mo })
   const shift = (n) => setStart(({ y, mo }) => { const t = new Date(y, mo + n, 1); return { y: t.getFullYear(), mo: t.getMonth() } })
@@ -75,16 +79,16 @@ function PickerModal({ value, onClose, onPick }) {
         <div className="dtp-time">
           <div className="dtp-title">🕒</div>
           <div className="dtp-hours">
-            {HOURS.map((h) => <button type="button" key={h} className={'dtp-chip' + (sel.h === h ? ' sel' : '')} onClick={() => setSel({ ...sel, h })}>{pad(h)} h</button>)}
+            {hours.map((h) => <button type="button" key={h} className={'dtp-chip' + (sel.h === h ? ' sel' : '')} onClick={() => setSel({ ...sel, h, mi: ok(h, roundMi) ? roundMi : firstOk(h) })}>{pad(h)} h</button>)}
           </div>
           <div className="dtp-minutes">
-            {MINUTES.map((m) => <button type="button" key={m} className={'dtp-chip' + (roundMi === m ? ' sel' : '')} onClick={() => setSel({ ...sel, mi: m })}>:{pad(m)}</button>)}
+            {MINUTES.map((m) => <button type="button" key={m} disabled={!ok(sel.h, m)} className={'dtp-chip' + (roundMi === m ? ' sel' : '')} onClick={() => setSel({ ...sel, mi: m })}>:{pad(m)}</button>)}
           </div>
         </div>
       </div>
       <div className="actions">
         <button type="button" className="btn ghost" onClick={() => onPick(null)}>Effacer</button>
-        <button type="button" className="btn primary" disabled={!sel.d} onClick={() => onPick({ ...sel, mi: roundMi })}>Valider</button>
+        <button type="button" className="btn primary" disabled={!sel.d || !ok(sel.h, roundMi)} onClick={() => onPick({ ...sel, mi: roundMi })}>Valider</button>
       </div>
     </Modal>
   )

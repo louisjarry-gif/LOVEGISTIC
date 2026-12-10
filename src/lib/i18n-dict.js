@@ -549,7 +549,8 @@ export const DICT = {
     "Nom PT": "PT name",
     "sous-cat.": "subcat.",
     "Nouvelle sous-catégorie": "New subcategory",
-    "Nouvelle catégorie (FR)": "New category (FR)"
+    "Nouvelle catégorie (FR)": "New category (FR)",
+    "Créneaux de réception : 9h30-12h30 et 14h-18h": "Receiving hours: 9:30am-12:30pm and 2pm-6pm"
   },
   pt: {
     "Ton compte est désactivé. Contacte l'administrateur.": "A tua conta está desativada. Contacta o administrador.",
@@ -1100,7 +1101,8 @@ export const DICT = {
     "Nom PT": "Nome PT",
     "sous-cat.": "subcat.",
     "Nouvelle sous-catégorie": "Nova subcategoria",
-    "Nouvelle catégorie (FR)": "Nova categoria (FR)"
+    "Nouvelle catégorie (FR)": "Nova categoria (FR)",
+    "Créneaux de réception : 9h30-12h30 et 14h-18h": "Horários de receção: 9h30-12h30 e 14h-18h"
   },
 }
 
