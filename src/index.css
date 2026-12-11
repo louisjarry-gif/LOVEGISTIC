@@ -485,3 +485,25 @@ h1, h2, h2.cat-title { font-family: 'Oswald', 'Arial Narrow', sans-serif; font-w
 .subcat-new input { flex: 1; min-width: 0; }
 .subcat-chip.add input { min-width: 140px; }
 .dtp-chip:disabled { opacity: .3; cursor: not-allowed; border-color: var(--line); }
+
+/* ---------- Bloc 5 ---------- */
+:root { --keemia: #058499; --keemia-dark: #046d7e; }
+.btn.keemia { background: var(--keemia); border-color: var(--keemia); color: #fff; display: inline-flex; align-items: center; gap: .45rem; }
+.btn.keemia:hover { background: var(--keemia-dark); }
+.keemia-k { display: inline-flex; align-items: center; justify-content: center; background: #fff; border-radius: 50%; vertical-align: middle; flex: none; box-shadow: 0 0 0 1px rgba(5,132,153,.25); }
+.keemia-k img { display: block; border-radius: 50%; }
+.req-step-icon .keemia-k { box-shadow: none; background: transparent; }
+.row-title { display: grid; grid-template-columns: 2fr 1fr; gap: .8rem; }
+@media (max-width: 640px) { .row-title { grid-template-columns: 1fr; } }
+.doc-links { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .4rem 0; }
+.doc-link { display: inline-flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; padding: .45rem .7rem; background: #fff; text-decoration: none; color: inherit; font-weight: 600; font-size: .9rem; }
+.doc-link small { font-weight: 400; color: #777; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-link:hover { border-color: var(--keemia); }
+.manual-list { display: flex; flex-direction: column; gap: .5rem; }
+.manual-row { display: flex; align-items: center; gap: .6rem; }
+.budget-totals { display: flex; flex-wrap: wrap; gap: .5rem; margin: .6rem 0 1rem; }
+.budget-chip { border: 1px solid var(--line); border-radius: 10px; padding: .45rem .75rem; background: #fff; cursor: pointer; text-align: left; font: inherit; }
+.budget-chip.active { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
+.budget-chip b { display: block; font-size: 1.05rem; }
+.budget-chip small { color: #777; }
+@media (max-width: 760px) { .topbar .lang-switch.compact button { padding: 3px 4px !important; font-size: 0 !important; gap: 0; } .topbar .lang-switch.compact { padding: 2px; } .topbar .top-actions { gap: .35rem; } }

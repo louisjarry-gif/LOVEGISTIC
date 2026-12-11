@@ -3,7 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom'
 import { supabase, q, humanError } from '../lib/supabase'
 import { loadStock, loadProfiles } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
-import { uploadPhoto } from '../lib/upload'
+import { uploadPhoto, uploadFile } from '../lib/upload'
 import SubcategorySelect from '../components/SubcategorySelect.jsx'
 import { CATEGORIES, STATES, fmtDateTime, personName, unitCode, stateLabel } from '../lib/format'
 import { Loading, ErrorBox, Field, Thumb } from '../components/ui.jsx'
@@ -98,6 +98,27 @@ export default function ArticleEdit() {
     if (!confirmT('Créer {n} références individualisées ({a}-001 à -{b}) à partir des quantités actuelles ?', { n, a: a.reference, b: String(n).padStart(3, '0') })) return
     const { error } = await supabase.rpc('individualize_article', { p_article: a.id })
     if (error) setError(humanError(error)); else reload()
+  }
+  async function unindividualize() {
+    const c = { bon: 0, moyen: 0, mauvais: 0, hs: 0 }
+    for (const u of a.units) if (u.in_stock) c[u.state] = (c[u.state] || 0) + 1
+    if (!confirmT("Retirer l'individualisation de {ref} ?\n\nLes références individuelles seront supprimées et le stock redeviendra une quantité globale : Bon {b}, Moyen {m}, Mauvais {mv}, HS {hs}.", { ref: a.reference, b: c.bon, m: c.moyen, mv: c.mauvais, hs: c.hs })) return
+    const { error } = await supabase.rpc('unindividualize_article', { p_article: a.id })
+    if (error) setError(humanError(error)); else reload()
+  }
+  async function attachDoc(kind, file) {
+    if (!file) return
+    setBusy(true); setError(null)
+    try {
+      const d = await uploadFile(file, `articles/${a.id}`)
+      await q(supabase.from('articles').update({ [`${kind}_url`]: d.url, [`${kind}_name`]: d.name }).eq('id', a.id))
+      reload()
+    } catch (err) { setError(humanError(err)) } finally { setBusy(false) }
+  }
+  async function removeDoc(kind, label) {
+    if (!confirmT('Retirer le document « {name} » ?', { name: label })) return
+    await supabase.from('articles').update({ [`${kind}_url`]: null, [`${kind}_name`]: null }).eq('id', a.id)
+    reload()
   }
   async function updateUnit(u, patch) {
     await supabase.from('article_units').update(patch).eq('id', u.id)
@@ -206,6 +227,22 @@ export default function ArticleEdit() {
           </div>
 
           <div className="card">
+            <h3>📎 Documents</h3>
+            <p className="muted small">Le mode d'emploi est accessible au régisseur lors de la livraison et de l'installation.</p>
+            {[['manual', "📘 Mode d'emploi"], ['template', '📐 Gabarits']].map(([k, label]) => (
+              <div key={k} className="admin-row">
+                <strong className="grow">{label}</strong>
+                {a[`${k}_url`] ? (
+                  <>
+                    <a className="doc-link" href={a[`${k}_url`]} target="_blank" rel="noreferrer">Ouvrir<small data-no-translate>{a[`${k}_name`]}</small></a>
+                    <button type="button" className="row-del" title="Retirer" onClick={() => removeDoc(k, a[`${k}_name`] || label)}>✕</button>
+                  </>
+                ) : <label className="btn small">+ Joindre un fichier<input type="file" hidden disabled={busy} onChange={(e) => attachDoc(k, e.target.files[0])} /></label>}
+              </div>
+            ))}
+          </div>
+
+          <div className="card">
             <h3>Références individualisées</h3>
             {!a.individualized ? (
               <>
@@ -228,6 +265,7 @@ export default function ArticleEdit() {
                   </div>
                 ))}
                 <button className="btn small" onClick={addUnit}>+ Ajouter une référence</button>
+                <button className="btn small ghost danger" onClick={unindividualize} title="Revenir à des quantités globales par état">Retirer l'individualisation</button>
               </>
             )}
           </div>

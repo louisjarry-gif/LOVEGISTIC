@@ -34,3 +34,12 @@ export async function uploadBlob(blob, folder, ext = 'png') {
   if (error) throw error
   return supabase.storage.from('photos').getPublicUrl(path).data.publicUrl
 }
+
+// Envoi d'un document (PDF ou autre) en gardant son extension ; renvoie { url, name }
+export async function uploadFile(file, folder) {
+  const ext = (file.name.match(/\.([a-z0-9]{1,8})$/i)?.[1] || 'bin').toLowerCase()
+  const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
+  const { error } = await supabase.storage.from('photos').upload(path, file, { contentType: file.type || 'application/octet-stream' })
+  if (error) throw error
+  return { url: supabase.storage.from('photos').getPublicUrl(path).data.publicUrl, name: file.name }
+}

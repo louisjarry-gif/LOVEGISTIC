@@ -82,6 +82,20 @@ export function RequestSteps({ status, hasDelivery = true, kind }) {
     )
   }
   const lvl = STEP_LEVEL[status] ?? 0
+  if (kind === 'retrait') {
+    const steps = [
+      { Icon: ClipboardIcon, label: lvl === 0 ? 'Pré-réservation' : 'Demandée', done: lvl >= 1, current: lvl < 1 },
+      { Icon: ParcelIcon, label: lvl === 1.5 ? 'En préparation' : 'Prête au dépôt', done: lvl >= 2, current: lvl === 1 || lvl === 1.5 },
+      { Icon: KeemiaIcon, label: 'Récupérée', done: lvl >= 3, current: lvl === 2 },
+    ]
+    return (
+      <ol className="req-steps">
+        {steps.map(({ Icon, label, done, current }, i) => (
+          <li key={i} className={done ? 'done' : current ? 'current' : ''}><span className="req-step-icon"><Icon size={18} /></span><small>{label}</small></li>
+        ))}
+      </ol>
+    )
+  }
   const steps = [
     { Icon: ClipboardIcon, label: lvl === 0 ? 'Pré-réservation' : 'Demandée', done: lvl >= 1, current: lvl < 1 },
     { Icon: ParcelIcon, label: lvl === 1.5 ? 'En préparation' : 'Préparée', done: lvl >= 2, current: lvl === 1 || lvl === 1.5 },
@@ -130,4 +144,9 @@ export function WarnSign({ title = 'Pièces en mauvais état en stock' }) {
       <circle cx="12" cy="16.6" r="1.3" fill="#1f1f1f" />
     </svg>
   )
+}
+
+// Logo « K » de Keemia dans un cercle blanc (mise à disposition au dépôt, livraisons au dépôt)
+export function KeemiaIcon({ size = 20 }) {
+  return <span className="keemia-k" style={{ width: size + 4, height: size + 4 }}><img src="/keemia-k.png" alt="Keemia" width={size} height={size} /></span>
 }

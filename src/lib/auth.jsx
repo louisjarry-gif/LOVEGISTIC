@@ -33,6 +33,8 @@ export function AuthProvider({ children }) {
     isStaff: profile?.role === 'admin' || profile?.role === 'logistique',
     isClient: profile?.role === 'client',
     isRegisseur: profile?.role === 'regisseur',
+    isCommercial: profile?.role === 'commercial',
+    readOnly: profile?.role === 'commercial',
     reloadProfile: () => loadProfile(session),
     signOut: () => supabase.auth.signOut(),
   }

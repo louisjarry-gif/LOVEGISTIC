@@ -18,13 +18,14 @@ export default function Admin() {
       q(supabase.from('categories').select('*').order('position').order('name_fr')),
       q(supabase.from('subcategories').select('*').order('name')),
     ])
-    return { users, vehicles, rates, cats, subs, alertEmails: settings.find((s) => s.key === 'alert_emails')?.value || [] }
+    return { users, vehicles, rates, cats, subs, alertEmails: settings.find((s) => s.key === 'alert_emails')?.value || [], validators: settings.find((s) => s.key === 'quote_validators')?.value || [] }
   })
   const [inv, setInv] = useState({ email: '', first_name: '', last_name: '', role: 'client' })
   const [msg, setMsg] = useState(null)
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
   const [emails, setEmails] = useState(null)
+  const [vals, setVals] = useState(null)
 
   async function invite(e) {
     e.preventDefault(); setBusy(true); setErr(null); setMsg(null)
@@ -46,6 +47,14 @@ export default function Admin() {
     const list = (emails ?? data.alertEmails.join('\n')).split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean)
     const { error } = await supabase.from('settings').upsert({ key: 'alert_emails', value: list })
     if (error) setErr(error.message); else { setMsg('Destinataires des alertes enregistrés.'); setEmails(null); reload() }
+  }
+
+  async function saveValidators() {
+    const list = (vals ?? data.validators.join('\n')).split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean)
+    const bad = list.filter((x) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x))
+    if (bad.length) return setErr('Email invalide : ' + bad.join(', '))
+    const { error } = await supabase.from('settings').upsert({ key: 'quote_validators', value: list })
+    if (error) setErr(error.message); else { setMsg('Valideurs des devis enregistrés.'); setVals(null); reload() }
   }
 
   async function tableOp(promise) {
@@ -104,6 +113,13 @@ export default function Admin() {
       <Categories cats={data.cats} subs={data.subs} op={tableOp} />
       <Vehicles list={data.vehicles} op={tableOp} />
       <Rates list={data.rates} op={tableOp} />
+
+      <div className="card">
+        <h3>✉️ Validation des devis</h3>
+        <p className="muted small">Emails des personnes Super Bock qui reçoivent les devis à valider (une par ligne). Chacune reçoit un lien personnel à usage unique ; une seule validation suffit. Relance automatique après 48 h sans réponse.</p>
+        <textarea rows={3} value={vals ?? data.validators.join('\n')} onChange={(e) => setVals(e.target.value)} placeholder="prenom.nom@superbock.pt" />
+        <div className="actions"><button className="btn" onClick={saveValidators}>Enregistrer</button></div>
+      </div>
 
       <div className="card">
         <h3>Alertes de stock</h3>

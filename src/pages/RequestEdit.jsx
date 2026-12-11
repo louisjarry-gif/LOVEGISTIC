@@ -1,10 +1,12 @@
-import { DeliveryIcon, PickupIcon } from '../components/Icons.jsx'
+import { DeliveryIcon, PickupIcon, KeemiaIcon } from '../components/Icons.jsx'
+import { NamedSelect, useNamedList } from '../components/NamedList.jsx'
+import { uploadFile } from '../lib/upload'
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom'
 import { supabase, q, humanError } from '../lib/supabase'
 import { useStock, loadSites } from '../lib/data'
 import { cart, useCart } from '../lib/cart'
-import { articleName, toLocalInput, fromLocalInput, unitCode, STATUS } from '../lib/format'
+import { articleName, toLocalInput, fromLocalInput, unitCode, STATUS, DEPOT_SLOTS } from '../lib/format'
 import { Field, ErrorBox, Loading, Thumb, StatusBadge, Modal } from '../components/ui.jsx'
 import { confirmT } from '../lib/i18n.jsx'
 import SitePicker from '../components/SitePicker.jsx'
@@ -16,7 +18,8 @@ import { linkedFor } from '../lib/addArticle.js'
 import { useAuth } from '../lib/auth.jsx'
 
 const EMPTY = {
-  title: '', period_mode: 'periode', has_delivery: true, has_pickup: true,
+  title: '', kind: 'evenement', budget_id: null, group_id: null, presentation_url: '', presentation_name: '',
+  period_mode: 'periode', has_delivery: true, has_pickup: true,
   delivery_site_id: null, delivery_at: '', delivery_installation: true, delivery_comment: '',
   pickup_site_id: null, pickup_at: '', pickup_uninstallation: true, pickup_comment: '', comments: '',
 }
@@ -28,6 +31,10 @@ export default function RequestEdit() {
   const nav = useNavigate()
   const { data: stock, reload: reloadStock } = useStock()
   const { isStaff, profile } = useAuth()
+  const canManageLists = ['client', 'admin'].includes(profile.role)
+  const [budgets, reloadBudgets] = useNamedList('budgets')
+  const [groups, reloadGroups] = useNamedList('groups')
+  const [uploading, setUploading] = useState(false)
   const [picking, setPicking] = useState(null)
   const [proposing, setProposing] = useState(false)
   const [suggest, setSuggest] = useState([])
@@ -75,6 +82,19 @@ export default function RequestEdit() {
   }, [cartLines])
 
   const set = (k, v) => setH((x) => ({ ...x, [k]: v }))
+  const isRetrait = h.kind === 'retrait'
+  // Livraison / Récupération / Mise à disposition au dépôt (exclusive)
+  const toggle = (k, v) => setH((x) => {
+    if (k === 'retrait') return v ? { ...x, kind: 'retrait', has_delivery: true, has_pickup: false } : { ...x, kind: 'evenement', has_delivery: true, has_pickup: true }
+    if (x.kind === 'retrait') return { ...x, kind: 'evenement', has_delivery: k === 'has_delivery', has_pickup: k === 'has_pickup' }
+    return { ...x, [k]: v }
+  })
+  async function attachPresentation(file) {
+    if (!file) return
+    setUploading(true); setError(null)
+    try { const d = await uploadFile(file, `requests/${profile.id}`); setH((x) => ({ ...x, presentation_url: d.url, presentation_name: d.name })) }
+    catch (e) { setError(humanError(e)) } finally { setUploading(false) }
+  }
   const editingCart = !id && !fromId
 
   function updateLine(i, patch) {
@@ -122,11 +142,13 @@ export default function RequestEdit() {
   const header = useMemo(() => ({
     ...h,
     period_mode: h.has_delivery && h.has_pickup ? 'periode' : 'ponctuelle',
+    delivery_installation: isRetrait ? false : h.delivery_installation,
+    pickup_uninstallation: isRetrait ? false : h.pickup_uninstallation,
     delivery_at: h.has_delivery ? fromLocalInput(h.delivery_at) : null,
     pickup_at: h.has_pickup ? fromLocalInput(h.pickup_at) : null,
-    delivery_site_id: h.has_delivery ? h.delivery_site_id : null,
-    pickup_site_id: h.has_pickup ? (sameSite && h.has_delivery ? h.delivery_site_id : h.pickup_site_id) : null,
-  }), [h, sameSite])
+    delivery_site_id: h.has_delivery && !isRetrait ? h.delivery_site_id : null,
+    pickup_site_id: h.has_pickup && !isRetrait ? (sameSite && h.has_delivery ? h.delivery_site_id : h.pickup_site_id) : null,
+  }), [h, sameSite, isRetrait])
 
   // Vérification de disponibilité en direct
   useEffect(() => {
@@ -143,12 +165,18 @@ export default function RequestEdit() {
 
   function validate(submit) {
     if (!h.title.trim()) return 'Donne un nom à la demande (ex. : nom de l\'évènement).'
-    if (!h.has_delivery && !h.has_pickup) return 'Coche au moins « Livraison » ou « Récupération ».'
+    if (!h.budget_id) return 'Choisis le budget de la demande.'
+    if (!h.has_delivery && !h.has_pickup) return 'Coche « Livraison », « Récupération » ou « Mise à disposition au dépôt ».'
     if (payloadLines.length === 0) return 'Ajoute au moins un article.'
-    if (h.has_delivery && !header.delivery_site_id) return 'Choisis le site de livraison.'
-    if (h.has_pickup && !header.pickup_site_id) return 'Choisis le site de récupération.'
-    if (h.has_delivery && !header.delivery_at) return 'Indique la date et l\'heure de livraison.'
-    if (h.has_pickup && !header.pickup_at) return 'Indique la date et l\'heure de récupération.'
+    if (isRetrait) {
+      if (!header.delivery_at) return 'Indique la date et l\'heure de récupération au dépôt.'
+      if (h.has_pickup && !header.pickup_at) return 'Indique la date et l\'heure du retour au dépôt.'
+    } else {
+      if (h.has_delivery && !header.delivery_site_id) return 'Choisis le site de livraison.'
+      if (h.has_pickup && !header.pickup_site_id) return 'Choisis le site de récupération.'
+      if (h.has_delivery && !header.delivery_at) return 'Indique la date et l\'heure de livraison.'
+      if (h.has_pickup && !header.pickup_at) return 'Indique la date et l\'heure de récupération.'
+    }
     if (header.delivery_at && header.pickup_at && header.pickup_at < header.delivery_at) return 'La récupération doit être après la livraison.'
     return null
   }
@@ -211,17 +239,42 @@ export default function RequestEdit() {
       <ErrorBox error={error} />
 
       <div className="card">
-        <Field label="Nom de la demande / de l'évènement" required>
-          <input value={h.title} onChange={(e) => set('title', e.target.value)} placeholder="Ex. : Festival Woodstower 2027" />
+        <div className="row-title">
+          <Field label="Nom de la demande / de l'évènement" required>
+            <input value={h.title} onChange={(e) => set('title', e.target.value)} placeholder="Ex. : Festival Woodstower 2027" />
+          </Field>
+          <Field label="Groupe (facultatif)" hint="Pour regrouper plusieurs demandes d'un même événement">
+            <NamedSelect kind="groups" items={groups} value={h.group_id} onChange={(v) => set('group_id', v)} onCreated={reloadGroups} canCreate={canManageLists} emptyLabel="— Demande isolée —" />
+          </Field>
+        </div>
+        <Field label="Budget" required>
+          <NamedSelect kind="budgets" items={budgets} value={h.budget_id} onChange={(v) => set('budget_id', v)} onCreated={reloadBudgets} canCreate={canManageLists} emptyLabel="— Choisir un budget —" />
         </Field>
         <div className="toggle-row">
-          <label className="check"><input type="checkbox" checked={h.has_delivery} onChange={(e) => set('has_delivery', e.target.checked)} /> <DeliveryIcon /> Livraison</label>
-          <label className="check"><input type="checkbox" checked={h.has_pickup} onChange={(e) => set('has_pickup', e.target.checked)} /> <PickupIcon /> Récupération</label>
+          <label className="check"><input type="checkbox" checked={!isRetrait && h.has_delivery} onChange={(e) => toggle('has_delivery', e.target.checked)} /> <DeliveryIcon /> Livraison</label>
+          <label className="check"><input type="checkbox" checked={!isRetrait && h.has_pickup} onChange={(e) => toggle('has_pickup', e.target.checked)} /> <PickupIcon /> Récupération</label>
+          <label className="check"><input type="checkbox" checked={isRetrait} onChange={(e) => toggle('retrait', e.target.checked)} /> <KeemiaIcon /> Mise à disposition au dépôt</label>
         </div>
-        <p className="muted small">{h.has_delivery && h.has_pickup ? 'Le matériel est réservé entre la livraison et la récupération.' : 'Simple sortie ou entrée de stock, sans date de fin.'}</p>
+        <p className="muted small">{isRetrait ? 'Le matériel est préparé au dépôt Keemia et récupéré sur place.' : h.has_delivery && h.has_pickup ? 'Le matériel est réservé entre la livraison et la récupération.' : 'Simple sortie ou entrée de stock, sans date de fin.'}</p>
       </div>
 
-      {h.has_delivery && (
+      {isRetrait && (
+        <div className="card">
+          <h3><KeemiaIcon /> Mise à disposition au dépôt Keemia</h3>
+          <Field label="Date et heure de récupération au dépôt" required hint="Créneaux : 9h30-12h30 et 14h-18h">
+            <DateTimePicker slots={DEPOT_SLOTS} value={h.delivery_at} onChange={(v) => set('delivery_at', v)} />
+          </Field>
+          <label className="check"><input type="checkbox" checked={h.has_pickup} onChange={(e) => set('has_pickup', e.target.checked)} /> Le matériel sera rapporté au dépôt (contrôle au retour)</label>
+          {h.has_pickup && (
+            <Field label="Date et heure du retour au dépôt" required>
+              <DateTimePicker slots={DEPOT_SLOTS} value={h.pickup_at} onChange={(v) => set('pickup_at', v)} />
+            </Field>
+          )}
+          <Field label="Commentaire"><textarea rows={2} value={h.delivery_comment} onChange={(e) => set('delivery_comment', e.target.value)} placeholder="Ex. : nom de la personne qui vient récupérer, véhicule…" /></Field>
+        </div>
+      )}
+
+      {h.has_delivery && !isRetrait && (
         <div className="card">
           <h3><DeliveryIcon /> Livraison</h3>
           <SitePicker sites={sites} value={h.delivery_site_id} onChange={(v) => set('delivery_site_id', v)} onSitesChanged={reloadSites} />
@@ -240,7 +293,7 @@ export default function RequestEdit() {
         </div>
       )}
 
-      {h.has_pickup && (
+      {h.has_pickup && !isRetrait && (
         <div className="card">
           <h3><PickupIcon /> Récupération</h3>
           {h.has_delivery && <label className="check"><input type="checkbox" checked={sameSite} onChange={(e) => setSameSite(e.target.checked)} /> Même site que la livraison</label>}
@@ -287,8 +340,8 @@ export default function RequestEdit() {
                   )}
                 </div>
                 <div className="qtys">
-                  {h.has_delivery && <label>Livrer<input type="number" min="0" disabled={!!u} value={l.qty_delivery} onChange={(e) => updateLine(i, { qty_delivery: e.target.value })} /></label>}
-                  {h.has_pickup && <label>Récupérer<input type="number" min="0" disabled={!!u && h.has_delivery} value={l.qty_pickup} onChange={(e) => updateLine(i, { qty_pickup: e.target.value })} /></label>}
+                  {h.has_delivery && <label>{isRetrait ? 'Retirer' : 'Livrer'}<input type="number" min="0" disabled={!!u} value={l.qty_delivery} onChange={(e) => updateLine(i, { qty_delivery: e.target.value })} /></label>}
+                  {h.has_pickup && <label>{isRetrait ? 'Rapporter' : 'Récupérer'}<input type="number" min="0" disabled={!!u && h.has_delivery} value={l.qty_pickup} onChange={(e) => updateLine(i, { qty_pickup: e.target.value })} /></label>}
                 </div>
                 <button type="button" className="icon-btn" onClick={() => removeLine(i)} title="Retirer">🗑</button>
               </div>
@@ -331,6 +384,15 @@ export default function RequestEdit() {
 
       <div className="card">
         <Field label="Commentaires généraux"><textarea rows={3} value={h.comments} onChange={(e) => set('comments', e.target.value)} /></Field>
+        <Field div label="Présentation (PDF)" hint="Ex. : visuel d'implantation de l'ensemble du matériel. Le régisseur y aura accès.">
+          {h.presentation_url ? (
+            <div className="doc-links">
+              <a className="doc-link" href={h.presentation_url} target="_blank" rel="noreferrer">📎 Présentation<small data-no-translate>{h.presentation_name}</small></a>
+              <button type="button" className="row-del" title="Retirer" onClick={() => setH((x) => ({ ...x, presentation_url: '', presentation_name: '' }))}>✕</button>
+            </div>
+          ) : <input type="file" accept="application/pdf,image/*" disabled={uploading} onChange={(e) => attachPresentation(e.target.files[0])} />}
+          {uploading && <span className="muted small">Envoi en cours…</span>}
+        </Field>
       </div>
 
       <div className="actions sticky-actions">

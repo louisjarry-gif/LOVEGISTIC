@@ -87,16 +87,31 @@ export function Loading() {
   return <div className="loading"><div className="spinner" /></div>
 }
 
-export function Field({ label, required, children, hint }) {
+export function Field({ label, required, children, hint, div }) {
+  const Tag = div ? 'div' : 'label'
   return (
-    <label className="field">
+    <Tag className="field">
       <span>{label}{required && <b className="req"> *</b>}</span>
       {children}
       {hint && <small className="hint">{hint}</small>}
-    </label>
+    </Tag>
   )
 }
 
 export function Empty({ children }) {
   return <div className="empty">{children}</div>
+}
+
+// Documents d'un article : gabarits et mode d'emploi
+export function ArticleDocs({ a, only }) {
+  const docs = [
+    (!only || only === 'manual') && a.manual_url && { url: a.manual_url, name: a.manual_name, label: "📘 Mode d'emploi" },
+    (!only || only === 'template') && a.template_url && { url: a.template_url, name: a.template_name, label: '📐 Gabarits' },
+  ].filter(Boolean)
+  if (!docs.length) return null
+  return (
+    <div className="doc-links">
+      {docs.map((d) => <a key={d.url} className="doc-link" href={d.url} target="_blank" rel="noreferrer">{d.label}<small data-no-translate>{d.name}</small></a>)}
+    </div>
+  )
 }

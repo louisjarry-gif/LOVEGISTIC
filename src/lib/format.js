@@ -12,7 +12,16 @@ export const STATUS = {
 }
 export const ACTIVE_STATUSES = ['reservation', 'en_demande', 'en_preparation', 'preparee', 'en_livraison', 'livree', 'recuperee']
 // Libellé du statut selon le type de demande (livraison au dépôt : « Réceptionnée »)
-export const statusInfo = (status, kind) => (kind === 'depot' && status === 'terminee' ? { label: 'Réceptionnée', color: '#059669' } : STATUS[status] || { label: status, color: '#999' })
+const RETRAIT = {
+  preparee: { label: 'Prête au dépôt', color: '#0891b2' },
+  livree: { label: 'Récupérée au dépôt (retour attendu)', color: '#059669' },
+  recuperee: { label: 'Rapportée au dépôt, retour à contrôler', color: '#65a30d' },
+}
+export const statusInfo = (status, kind) => (kind === 'depot' && status === 'terminee' ? { label: 'Réceptionnée', color: '#059669' }
+  : (kind === 'retrait' && RETRAIT[status]) || STATUS[status] || { label: status, color: '#999' })
+export const KEEMIA_BLUE = '#058499'
+// Créneaux d'ouverture du dépôt (minutes depuis minuit) : 9h30-12h30 et 14h-18h
+export const DEPOT_SLOTS = [[570, 750], [840, 1080]]
 export const PAST_STATUSES = ['terminee', 'annulee']
 
 export const STATES = [
@@ -23,7 +32,7 @@ export const STATES = [
 ]
 export const stateLabel = (k) => STATES.find((s) => s.key === k)?.label || k
 
-export const ROLES = { admin: 'Administrateur', client: 'Client (SuperBock)', logistique: 'Logistique (Keemia)', regisseur: 'Régisseur (Keemia)' }
+export const ROLES = { admin: 'Administrateur', client: 'Client (SuperBock)', logistique: 'Logistique (Keemia)', regisseur: 'Régisseur (Keemia)', commercial: 'Commercial (Keemia)' }
 
 export const QUOTE_CATS = { gestion: 'Gestion', transport: 'Transport', rh: 'RH', autre: 'Autre' }
 export const QUOTE_STATUS = {

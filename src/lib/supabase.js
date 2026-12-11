@@ -18,5 +18,7 @@ export function humanError(error) {
   if (msg.includes('CONFLIT_STOCK')) return 'Stock insuffisant sur la période : voir les conflits indiqués.'
   if (msg.includes('Invalid login credentials')) return 'Email ou mot de passe incorrect.'
   if (msg.includes('JWT expired')) return 'Session expirée, reconnecte-toi.'
+  if (msg.includes('duplicate key')) return 'Ce nom existe déjà.'
+  if (msg.includes('row-level security')) return 'Action non autorisée pour ton profil.'
   return msg
 }

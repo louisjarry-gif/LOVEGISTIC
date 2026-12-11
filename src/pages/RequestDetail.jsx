@@ -7,7 +7,8 @@ import { useAuth } from '../lib/auth.jsx'
 import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel, STATUS } from '../lib/format'
 import { Loading, ErrorBox, StatusBadge, Thumb, Modal, StateDot } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
-import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon } from '../components/Icons.jsx'
+import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon, KeemiaIcon } from '../components/Icons.jsx'
+import { ArticleDocs } from '../components/ui.jsx'
 import { StartDeliveryModal, ValidateDeliveryModal, AddPhotosButton, AssignmentCard, DeliveryProof, ReceptionModal } from '../components/Delivery.jsx'
 import { QUOTE_STATUS, fmtEur } from '../lib/format'
 import { t, confirmT } from '../lib/i18n.jsx'
@@ -15,13 +16,13 @@ import { t, confirmT } from '../lib/i18n.jsx'
 export default function RequestDetail() {
   const { id } = useParams()
   const nav = useNavigate()
-  const { isStaff, isRegisseur, profile } = useAuth()
+  const { isStaff, isRegisseur, profile, readOnly } = useAuth()
   const [error, setError] = useState(null)
   const [modal, setModal] = useState(null)
   const [busy, setBusy] = useState(false)
   const { data, error: loadError, reload } = useAsync(async () => {
     const [r, events, stock, sites, profiles, assign, proof, quotes] = await Promise.all([
-      q(supabase.from('requests').select('*, request_lines(*)').eq('id', id).single()),
+      q(supabase.from('requests').select('*, request_lines(*), budgets(name), request_groups(name)').eq('id', id).single()),
       q(supabase.from('request_events').select('*').eq('request_id', id).order('created_at', { ascending: false })),
       loadStock(), loadSites(), loadProfiles(),
       supabase.from('request_assignments').select('*').eq('request_id', id).maybeSingle().then((x) => x.data),
@@ -35,6 +36,9 @@ export default function RequestDetail() {
   if (!data) return <div className="page"><ErrorBox error={loadError} /><Loading /></div>
   const { r, events, stock, sites, profiles, assign, proof, quotes } = data
   const isDepot = r.kind === 'depot'
+  const isRetrait = r.kind === 'retrait'
+  const activeQuotes = quotes.filter((x) => !['remplacee', 'refusee'].includes(x.status))
+  const manuals = [...new Map(r.request_lines.map((l) => stock.byId[l.article_id]).filter((a) => a?.manual_url).map((a) => [a.id, a])).values()]
   const myDelivery = isRegisseur && assign?.regisseur_id === profile.id
   const within24h = assign?.delivered_at && Date.now() - new Date(assign.delivered_at).getTime() < 864e5
 
@@ -74,9 +78,9 @@ export default function RequestDetail() {
     if (error) setError(humanError(error)); else nav('/demandes', { replace: true })
   }
 
-  const editable = !isRegisseur && !['en_livraison', 'livree', 'recuperee', 'terminee', 'annulee'].includes(r.status)
+  const editable = !isRegisseur && !readOnly && !['en_livraison', 'livree', 'recuperee', 'terminee', 'annulee'].includes(r.status)
   const canCancel = editable && !(isDepot && r.status !== 'en_livraison') && (isStaff || profile.role === 'client' || r.created_by === profile.id)
-  const canDelete = !isRegisseur && !['livree', 'recuperee'].includes(r.status) && !(isDepot && r.status === 'terminee') &&
+  const canDelete = !isRegisseur && !readOnly && !['livree', 'recuperee'].includes(r.status) && !(isDepot && r.status === 'terminee') &&
     (isStaff || (r.created_by === profile.id && ['reservation', 'en_demande', 'annulee'].includes(r.status)))
   const ds = sites[r.delivery_site_id]
   const ps = sites[r.pickup_site_id]
@@ -87,7 +91,7 @@ export default function RequestDetail() {
       <div className="page-head">
         <div>
           <h1>{r.title}</h1>
-          <p className="muted">Créée par {personName(profiles[r.created_by])} le {fmtDateTime(r.created_at)} · {isDepot ? 'Livraison au dépôt Keemia' : r.period_mode === 'periode' ? 'Période connue (réservation)' : 'Ponctuelle'}</p>
+          <p className="muted">Créée par {personName(profiles[r.created_by])} le {fmtDateTime(r.created_at)} · {isDepot ? 'Livraison au dépôt Keemia' : isRetrait ? 'Mise à disposition au dépôt' : r.period_mode === 'periode' ? 'Evénement périodique' : 'Ponctuelle'}{r.request_groups?.name && <> · 🎪 <span data-no-translate>{r.request_groups.name}</span></>}{r.budgets?.name && <> · 💶 Budget <span data-no-translate>{r.budgets.name}</span></>}</p>
         </div>
         <StatusBadge status={r.status} kind={r.kind} />
       </div>
@@ -136,10 +140,11 @@ export default function RequestDetail() {
             {r.status === 'en_demande' && <button className="btn primary" disabled={busy} onClick={() => setStatus('en_preparation')}>✓ Prendre en compte</button>}
             {r.status === 'en_preparation' && r.has_delivery && <button className="btn primary" disabled={missing.length > 0} title={missing.length ? 'Matériel pas encore réapprovisionné' : ''} onClick={() => setModal('prepare')}>📦 Valider la préparation</button>}
             {r.status === 'en_preparation' && !r.has_delivery && <button className="btn primary" disabled={busy} onClick={() => setStatus('recuperee', 'Confirmer la récupération sur site ?')}>📦 Marquer comme récupérée</button>}
-            {r.status === 'preparee' && <button className="btn primary" disabled={busy} onClick={() => setModal('start')}>🚚 Lancer la livraison (régisseur + véhicule)</button>}
+            {r.status === 'preparee' && !isRetrait && <button className="btn primary" disabled={busy} onClick={() => setModal('start')}>🚚 Lancer la livraison (régisseur + véhicule)</button>}
+            {r.status === 'preparee' && isRetrait && <button className="btn keemia" disabled={busy} onClick={() => r.has_pickup ? setStatus('livree', 'Le client a récupéré le matériel au dépôt ?') : setStatus('terminee', 'Le client a récupéré le matériel au dépôt ? La demande sera clôturée.')}><KeemiaIcon size={16} /> Récupéré par le client</button>}
             {r.status === 'en_livraison' && <button className="btn primary" onClick={() => setModal('deliver')}>✍️ Valider la livraison</button>}
             {r.status === 'livree' && assign && <AddPhotosButton r={r} onDone={reload} />}
-            {r.status === 'livree' && r.has_pickup && <button className="btn primary" disabled={busy} onClick={() => setStatus('recuperee', 'Confirmer la récupération sur site ?')}>📦 Marquer comme récupérée</button>}
+            {r.status === 'livree' && r.has_pickup && <button className="btn primary" disabled={busy} onClick={() => setStatus('recuperee', isRetrait ? 'Le matériel a été rapporté au dépôt ?' : 'Confirmer la récupération sur site ?')}>📦 {isRetrait ? 'Matériel rapporté au dépôt' : 'Marquer comme récupérée'}</button>}
             {r.status === 'livree' && !r.has_pickup && <button className="btn primary" disabled={busy} onClick={() => setStatus('terminee', 'Clôturer cette demande (pas de retour prévu) ?')}>✓ Clôturer</button>}
             {r.status === 'recuperee' && <button className="btn primary" onClick={() => setModal('return')}>🔍 Contrôler le retour</button>}
             {r.status === 'reservation' && <span className="muted">Pré-réservation : pas encore envoyée par SuperBock.</span>}
@@ -148,6 +153,13 @@ export default function RequestDetail() {
               <button className="btn ghost" disabled={busy} onClick={stepBack} title="En cas d'erreur ou de modification">↩ Revenir à l'étape précédente</button>
             )}
           </div>
+        </div>
+      )}
+
+      {isStaff && !isDepot && r.status === 'preparee' && activeQuotes.length === 0 && (
+        <div className="warn-box no-print">
+          <strong>💶 Aucun devis rattaché à cette demande.</strong> {isRetrait ? 'Avant la mise à disposition' : 'Avant la mise en livraison'}, pense à créer le devis.
+          <div className="actions left"><Link className="btn small" to={`/devis/nouveau?demande=${r.id}`}>+ Créer un devis</Link></div>
         </div>
       )}
 
@@ -163,12 +175,44 @@ export default function RequestDetail() {
 
       {isDepot && (
         <div className="card">
-          <h3><ParcelIcon /> Livraison au dépôt Keemia</h3>
+          <h3><KeemiaIcon /> Livraison au dépôt Keemia</h3>
           <p>Arrivée prévue : <strong>{fmtDateTime(r.delivery_at)}</strong></p>
         </div>
       )}
+      {isRetrait && (
+        <div className="card">
+          <h3><KeemiaIcon /> Mise à disposition au dépôt Keemia</h3>
+          <p>Récupération au dépôt : <strong>{fmtDateTime(r.delivery_at)}</strong></p>
+          {r.has_pickup ? <p>Retour au dépôt : <strong>{fmtDateTime(r.pickup_at)}</strong> (contrôle au retour)</p> : <p className="muted">Pas de retour prévu.</p>}
+          {r.delivery_comment && <p className="note">💬 {r.delivery_comment}</p>}
+        </div>
+      )}
+      {(r.presentation_url || manuals.length > 0) && (
+        <div className="card">
+          {r.presentation_url && (
+            <>
+              <h3>📎 Présentation</h3>
+              <div className="doc-links"><a className="doc-link" href={r.presentation_url} target="_blank" rel="noreferrer">📎 Ouvrir la présentation<small data-no-translate>{r.presentation_name}</small></a></div>
+            </>
+          )}
+          {manuals.length > 0 && (
+            <>
+              <h3>📘 Articles disposant d'un mode d'emploi</h3>
+              <div className="manual-list">
+                {manuals.map((a) => (
+                  <div key={a.id} className="manual-row">
+                    <Thumb photos={a.photos} size={40} />
+                    <span className="grow"><strong>{articleName(a)}</strong> <span className="muted small">{a.reference}</span></span>
+                    <ArticleDocs a={a} />
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
       <div className="grid2">
-        {!isDepot && r.has_delivery && (
+        {!isDepot && !isRetrait && r.has_delivery && (
           <div className="card">
             <h3><DeliveryIcon /> Livraison</h3>
             <p><strong>{fmtDateTime(r.delivery_at)}</strong></p>
@@ -177,7 +221,7 @@ export default function RequestDetail() {
             {r.delivery_comment && <p className="note">💬 {r.delivery_comment}</p>}
           </div>
         )}
-        {!isDepot && r.has_pickup && (
+        {!isDepot && !isRetrait && r.has_pickup && (
           <div className="card">
             <h3><PickupIcon /> Récupération</h3>
             <p><strong>{fmtDateTime(r.pickup_at)}</strong></p>
@@ -191,7 +235,7 @@ export default function RequestDetail() {
       <div className="card">
         <h3>Matériel</h3>
         <table className="table">
-          <thead><tr><th></th><th>Article</th>{r.has_delivery && <th className="num">{isDepot ? 'Annoncé' : 'Livré'}</th>}{r.has_pickup && <th className="num">À récupérer</th>}<th>Détail</th></tr></thead>
+          <thead><tr><th></th><th>Article</th>{r.has_delivery && <th className="num">{isDepot ? 'Annoncé' : isRetrait ? 'Retiré' : 'Livré'}</th>}{r.has_pickup && <th className="num">{isRetrait ? 'À rapporter' : 'À récupérer'}</th>}<th>Détail</th></tr></thead>
           <tbody>
             {r.request_lines.map((l) => {
               const a = stock.byId[l.article_id] || { name_fr: '?', reference: '?', photos: [] }
@@ -214,7 +258,7 @@ export default function RequestDetail() {
 
       <div className="actions no-print">
         <button className="btn ghost" onClick={() => window.print()}>🖨 Imprimer / PDF</button>
-        {!isDepot && !isRegisseur && <Link className="btn ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>}
+        {!isDepot && !isRegisseur && !readOnly && <Link className="btn ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>}
         {editable && (isStaff || profile.role === 'client' || r.created_by === profile.id) && (
           <>
             <Link className="btn primary" to={isDepot ? `/depot/${r.id}/modifier` : `/demandes/${r.id}/modifier`}>{r.status === 'reservation' ? 'Modifier / envoyer à Keemia' : 'Modifier'}</Link>

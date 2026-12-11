@@ -8,8 +8,6 @@ import { loadProfiles } from '../lib/data'
 import { confirmT } from '../lib/i18n.jsx'
 import { Loading, ErrorBox, Field } from '../components/ui.jsx'
 import Logo from '../components/Logo.jsx'
-import SignaturePad from '../components/SignaturePad.jsx'
-import { uploadBlob } from '../lib/upload'
 
 const CAT_KEYS = Object.keys(QUOTE_CATS)
 
@@ -39,8 +37,7 @@ export default function QuoteEdit() {
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const [comment, setComment] = useState('')
-  const [sig, setSig] = useState(null)
-  const [signer, setSigner] = useState('')
+  const [mailInfo, setMailInfo] = useState(null)
 
   useEffect(() => {
     if (!data) return
@@ -80,17 +77,28 @@ export default function QuoteEdit() {
     setBusy(false)
     if (error) setError(humanError(error)); else reload()
   }
-  // Validation Super Bock avec signature manuscrite
-  async function accept() {
-    if (!sig) return setError('La signature est obligatoire pour valider le devis.')
-    if (!confirmT('Valider ce devis ?')) return
+  // Envoi du devis par email aux valideurs Super Bock (lien de validation à usage unique)
+  async function mail(quoteId) {
+    setMailInfo(null)
+    const { data: { session } } = await supabase.auth.getSession()
+    const res = await fetch('/api/quote-mail', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token}` }, body: JSON.stringify({ quote_id: quoteId }) })
+    const out = await res.json().catch(() => ({}))
+    if (!res.ok) { setError(`Devis enregistré, mais l'email n'est pas parti : ${out.error || res.status}`); return false }
+    setMailInfo(`Email de validation envoyé à ${out.sent.join(', ')}`)
+    return true
+  }
+  async function sendToSb() {
+    if (!confirmT('Valider ce devis côté Keemia et l\'envoyer par email au valideur Super Bock ?')) return
     setBusy(true); setError(null)
-    try {
-      const url = await uploadBlob(sig, `quotes/${quote.id}`)
-      const { error } = await supabase.rpc('answer_quote', { p_id: quote.id, p_accept: true, p_comment: comment, p_signature_url: url, p_signer: signer })
-      if (error) throw error
-      reload()
-    } catch (err) { setError(humanError(err)) } finally { setBusy(false) }
+    const { error } = await supabase.rpc('send_quote', { p_id: quote.id })
+    if (error) { setBusy(false); return setError(humanError(error)) }
+    await mail(quote.id)
+    setBusy(false); reload()
+  }
+  async function resend() {
+    setBusy(true); setError(null)
+    await mail(quote.id)
+    setBusy(false); reload()
   }
   async function del() {
     if (!confirmT('Supprimer ce brouillon de devis ?')) return
@@ -108,11 +116,12 @@ export default function QuoteEdit() {
           <div className="print-only"><Logo /></div>
           <h1>Devis {quote ? `v${quote.version}` : '(nouveau)'}</h1>
           <p className="muted">{request.title}</p>
-          {quote && <p className="muted small">Créé le {fmtDateTime(quote.created_at)}{quote.keemia_validated_at && ` · validé Keemia le ${fmtDateTime(quote.keemia_validated_at)} (${personName(profiles[quote.keemia_validated_by])})`}{quote.sb_validated_at && ` · ${quote.status === 'refusee' ? 'refusé' : 'validé'} Super Bock le ${fmtDateTime(quote.sb_validated_at)} (${personName(profiles[quote.sb_validated_by])})`}</p>}
+          {quote && <p className="muted small">Créé le {fmtDateTime(quote.created_at)}{quote.keemia_validated_at && ` · validé Keemia le ${fmtDateTime(quote.keemia_validated_at)} (${personName(profiles[quote.keemia_validated_by])})`}{quote.sb_validated_at && ` · ${quote.status === 'refusee' ? 'refusé' : 'validé'} Super Bock le ${fmtDateTime(quote.sb_validated_at)} (${quote.sb_validator_email || personName(profiles[quote.sb_validated_by])})`}</p>}
         </div>
         <span className="status" style={{ background: st.color }}>{st.label}</span>
       </div>
       <ErrorBox error={error} />
+      {mailInfo && <div className="info-box no-print">✉️ {mailInfo}</div>}
       {quote?.replaces && quote.status === 'a_valider_sb' && <div className="warn-box no-print">Nouvelle version d'un devis existant. L'ancienne version reste valable tant que celle-ci n'est pas validée.</div>}
       {quote?.sb_comment && <p className="note">💬 Super Bock : {quote.sb_comment}</p>}
 
@@ -141,27 +150,34 @@ export default function QuoteEdit() {
           <button className="btn" onClick={() => setEdit(true)}>{quote.status === 'brouillon' ? 'Modifier' : 'Modifier (crée une nouvelle version)'}</button>
         )}
         {isStaff && !edit && quote?.status === 'brouillon' && <button className="btn danger" onClick={del}>Supprimer</button>}
-        {isStaff && !edit && quote?.status === 'brouillon' && <button className="btn primary" disabled={busy} onClick={() => rpc('send_quote', { p_id: quote.id }, 'Valider ce devis côté Keemia et l\'envoyer à Super Bock pour validation ?')}>✓ Valider et envoyer à Super Bock</button>}
+        {isStaff && !edit && quote?.status === 'brouillon' && <button className="btn primary" disabled={busy} onClick={sendToSb}>✓ Valider et envoyer à Super Bock</button>}
       </div>
 
-      {quote?.status === 'a_valider_sb' && ['client', 'admin'].includes(profile.role) && (
+      {quote?.status === 'a_valider_sb' && (
         <div className="card action-card no-print">
-          <h3>Validation Super Bock</h3>
-          <Field label="Commentaire (facultatif)"><input value={comment} onChange={(e) => setComment(e.target.value)} /></Field>
-          <Field label="Nom du signataire"><input value={signer} onChange={(e) => setSigner(e.target.value)} placeholder={personName(profile)} /></Field>
-          <SignaturePad onChange={setSig} label="Signature (obligatoire pour valider)" />
-          <div className="actions left">
-            <button className="btn primary" disabled={busy} onClick={accept}>✍️ Signer et valider le devis</button>
-            <button className="btn danger" disabled={busy} onClick={() => rpc('answer_quote', { p_id: quote.id, p_accept: false, p_comment: comment }, 'Refuser ce devis ?')}>Refuser</button>
-          </div>
+          <h3>✉️ Validation Super Bock par email</h3>
+          {quote.mail_sent_at
+            ? <p className="small">Envoyé le {fmtDateTime(quote.mail_sent_at)} à <strong data-no-translate>{quote.mail_sent_to}</strong>{quote.reminders > 0 && <> · {quote.reminders} relance(s) automatique(s)</>}. Une seule validation suffit. Relance automatique après 48 h sans réponse.</p>
+            : <p className="small warn-text">L'email de validation n'a pas encore été envoyé.</p>}
+          {isStaff && <div className="actions left"><button className="btn" disabled={busy} onClick={resend}>{quote.mail_sent_at ? "↻ Renvoyer l'email" : "✉️ Envoyer l'email"}</button></div>}
+          {profile.role === 'admin' && (
+            <details className="small">
+              <summary>Validation manuelle (administrateur)</summary>
+              <Field label="Commentaire (facultatif)"><input value={comment} onChange={(e) => setComment(e.target.value)} /></Field>
+              <div className="actions left">
+                <button className="btn primary" disabled={busy} onClick={() => rpc('answer_quote', { p_id: quote.id, p_accept: true, p_comment: comment }, 'Valider ce devis ?')}>Valider</button>
+                <button className="btn danger" disabled={busy} onClick={() => rpc('answer_quote', { p_id: quote.id, p_accept: false, p_comment: comment }, 'Refuser ce devis ?')}>Refuser</button>
+              </div>
+            </details>
+          )}
         </div>
       )}
 
-      {quote?.sb_signature_url && (
+      {quote?.sb_validated_at && ['validee', 'remplacee'].includes(quote.status) && (
         <div className="card sign-card">
-          <h3>✍️ Bon pour accord Super Bock</h3>
-          <img className="signature-img" src={quote.sb_signature_url} alt="Signature" />
-          <p className="small muted">Signé par {quote.sb_signer || personName(profiles[quote.sb_validated_by])} le {fmtDateTime(quote.sb_validated_at)}{quote.sb_signer && ` (compte : ${personName(profiles[quote.sb_validated_by])})`}</p>
+          <h3>✅ Bon pour accord Super Bock</h3>
+          {quote.sb_signature_url && <img className="signature-img" src={quote.sb_signature_url} alt="Signature" />}
+          <p className="small muted">Validé le {fmtDateTime(quote.sb_validated_at)} par {quote.sb_validator_email || quote.sb_signer || personName(profiles[quote.sb_validated_by])}{quote.sb_validator_email && ' (validation par email'}{quote.sb_ip && `, IP ${quote.sb_ip}`}{quote.sb_validator_email && ')'}</p>
         </div>
       )}
 

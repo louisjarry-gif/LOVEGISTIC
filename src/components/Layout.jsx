@@ -8,7 +8,7 @@ import { StepsIcon, TruckIcon } from './Icons.jsx'
 import LangSwitch from './LangSwitch.jsx'
 
 export default function Layout({ children }) {
-  const { profile, isStaff, isAdmin, isRegisseur, signOut } = useAuth()
+  const { profile, isStaff, isAdmin, isRegisseur, readOnly, signOut } = useAuth()
   const cart = useCart()
   const [unread, setUnread] = useState(0)
 
@@ -30,7 +30,7 @@ export default function Layout({ children }) {
   ] : [
     { to: '/superbock', label: 'SuperBock', icon: '🍺' },
     { to: '/demandes', label: 'Demandes', icon: <StepsIcon size={14} />, wide: true },
-    { to: '/sites', label: 'Sites', icon: '📍' },
+    !readOnly && { to: '/sites', label: 'Sites', icon: '📍' },
     isStaff && { to: '/stock', label: 'Stock', icon: '📦' },
     { to: '/planning', label: 'Planning', icon: '📅' },
     { to: '/devis', label: 'Devis', icon: '💶' },
@@ -46,8 +46,8 @@ export default function Layout({ children }) {
           {tabs.map((t) => <NavLink key={t.to} to={t.to}>{t.wide && <span className="tab-steps">{t.icon}</span>}{t.label}</NavLink>)}
         </nav>
         <div className="top-actions">
-          <span className="desktop-only"><LangSwitch compact /></span>
-          {!isRegisseur && (
+          <LangSwitch compact />
+          {!isRegisseur && !readOnly && (
             <Link to="/demandes/nouvelle" className="icon-btn sel-btn" title="Ma sélection : créer une demande">
               <StepsIcon size={17} />{cart.length > 0 && <span className="badge">{cart.length}</span>}
             </Link>

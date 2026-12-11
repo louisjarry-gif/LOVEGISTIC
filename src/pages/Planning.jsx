@@ -43,6 +43,11 @@ export default function Planning() {
       if (r.period_mode === 'periode' && r.delivery_at && r.pickup_at && r.has_delivery && r.has_pickup) {
         ev.push({ id: r.id + '-p', title: `${r.title} · ${t("réservé")}`, start: r.delivery_at, end: r.pickup_at, allDay: false, display: 'block', backgroundColor: color + '33', borderColor: color, textColor: '#111', extendedProps: { id: r.id } })
       }
+      if (r.kind === 'retrait') {
+        if (r.delivery_at) ev.push({ id: r.id + '-d', title: `🏷 ${r.title} · ${t("retrait au dépôt")}`, start: r.delivery_at, backgroundColor: color, borderColor: color, extendedProps: { id: r.id } })
+        if (r.has_pickup && r.pickup_at) ev.push({ id: r.id + '-r', title: `↩ ${r.title} · ${t("retour au dépôt")}`, start: r.pickup_at, backgroundColor: color, borderColor: color, extendedProps: { id: r.id } })
+        continue
+      }
       if (r.has_delivery && r.delivery_at) ev.push({ id: r.id + '-d', title: `🚚 ${r.title}${siteName(r.delivery_site_id) ? ' · ' + siteName(r.delivery_site_id) : ''}`, start: r.delivery_at, backgroundColor: color, borderColor: color, extendedProps: { id: r.id } })
       if (r.has_pickup && r.pickup_at) ev.push({ id: r.id + '-r', title: `📦 ${r.title}${siteName(r.pickup_site_id) ? ' · ' + siteName(r.pickup_site_id) : ''}`, start: r.pickup_at, backgroundColor: color, borderColor: color, extendedProps: { id: r.id } })
     }

@@ -21,7 +21,7 @@ import QuoteEdit from './pages/QuoteEdit.jsx'
 import Missions from './pages/Missions.jsx'
 
 export default function App() {
-  const { session, profile, recovery, isStaff, isAdmin, isRegisseur } = useAuth()
+  const { session, profile, recovery, isStaff, isAdmin, isRegisseur, readOnly } = useAuth()
   if (session === undefined) return <div className="center-page"><div className="spinner" /></div>
   if (recovery && session) return <SetPassword />
   if (!session) return <Login />
@@ -47,14 +47,14 @@ export default function App() {
         <Route path="/" element={<Navigate to={isStaff ? '/keemia' : '/superbock'} replace />} />
         <Route path="/superbock" element={<Catalogue />} />
         <Route path="/demandes" element={<Requests />} />
-        <Route path="/demandes/nouvelle" element={<RequestEdit />} />
+        {!readOnly && <Route path="/demandes/nouvelle" element={<RequestEdit />} />}
         <Route path="/demandes/:id" element={<RequestDetail />} />
-        <Route path="/demandes/:id/modifier" element={<RequestEdit />} />
-        <Route path="/depot/nouvelle" element={<InboundEdit />} />
-        <Route path="/depot/:id/modifier" element={<InboundEdit />} />
+        {!readOnly && <Route path="/demandes/:id/modifier" element={<RequestEdit />} />}
+        {!readOnly && <Route path="/depot/nouvelle" element={<InboundEdit />} />}
+        {!readOnly && <Route path="/depot/:id/modifier" element={<InboundEdit />} />}
         <Route path="/devis" element={<Quotes />} />
         <Route path="/devis/:id" element={<QuoteEdit />} />
-        <Route path="/sites" element={<Sites />} />
+        {!readOnly && <Route path="/sites" element={<Sites />} />}
         <Route path="/planning" element={<Planning />} />
         <Route path="/profil" element={<Profile />} />
         <Route path="/notifications" element={<Notifications />} />

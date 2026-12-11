@@ -4,9 +4,8 @@ import { useStock } from '../lib/data'
 import { cart, useCart } from '../lib/cart'
 import { useAuth } from '../lib/auth.jsx'
 import { articleName, catLabel, normalize, unitCode } from '../lib/format'
-import { Modal, Gallery, StateCounts, StateDot, Thumb, Loading, ErrorBox, Empty } from '../components/ui.jsx'
+import { Modal, Gallery, StateCounts, StateDot, Thumb, Loading, ErrorBox, Empty, ArticleDocs } from '../components/ui.jsx'
 import { StepsIcon, WarnSign } from '../components/Icons.jsx'
-import LangSwitch from '../components/LangSwitch.jsx'
 import { useLang } from '../lib/i18n.jsx'
 import { addToCart } from '../lib/addArticle.js'
 
@@ -52,7 +51,6 @@ export default function Catalogue() {
           <h1><em>Super Bock</em> - Stock Keemia</h1>
           <p>Consulte le matériel disponible et prépare tes demandes de livraison et de récupération.</p>
         </div>
-        <LangSwitch />
       </section>
 
       <div className="toolbar sticky">
@@ -101,6 +99,7 @@ export default function Catalogue() {
 }
 
 function ArticleModal({ a, stock, lang, t, onClose }) {
+  const { readOnly } = useAuth()
   const selection = useCart()
   const [qty, setQty] = useState(1)
   const [added, setAdded] = useState(null)
@@ -123,6 +122,7 @@ function ArticleModal({ a, stock, lang, t, onClose }) {
           {a.conditioning && <p className="note">📦 {a.conditioning}</p>}
           {a.instruction && <p className="note">ℹ️ {a.instruction}</p>}
           {lang !== 'fr' && <p className="muted small">FR : {a.name_fr}</p>}
+          <ArticleDocs a={a} />
 
           {a.individualized ? (
             <>
@@ -132,7 +132,7 @@ function ArticleModal({ a, stock, lang, t, onClose }) {
                   <div key={u.id} className={'unit-row' + (!u.in_stock || u.state === 'hs' ? ' dim' : '')}>
                     <Thumb photos={u.photos.length ? u.photos : a.photos} size={48} />
                     <div className="grow"><strong>{unitCode(a, u)}</strong> <StateDot state={u.state} />{!u.in_stock && <span className="muted"> · {t.out}</span>}{u.comment && <div className="muted small">{u.comment}</div>}</div>
-                    {u.in_stock && u.state !== 'hs' && (isChosen(u)
+                    {!readOnly && u.in_stock && u.state !== 'hs' && (isChosen(u)
                       ? <button className="btn small ghost" onClick={() => cart.remove(a.id, u.id)}>✓ {t.chosen}</button>
                       : <button className="btn small" onClick={() => add(u.id, 1)}>{t.choose}</button>)}
                   </div>
@@ -141,10 +141,10 @@ function ArticleModal({ a, stock, lang, t, onClose }) {
               <p className="muted small">{t.anyUnit}</p>
             </>
           ) : null}
-          <div className="add-row">
+          {!readOnly && <div className="add-row">
             <label>{t.qty} <input type="number" min="1" value={qty} onChange={(e) => setQty(Math.max(1, +e.target.value || 1))} /></label>
             <button className="btn primary" onClick={() => add(null, qty)}>{t.add}</button>
-          </div>
+          </div>}
           {added && <LinkedBox added={added} onDone={onClose} />}
         </div>
       </div>
