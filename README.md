@@ -16,3 +16,5 @@ Application web (ordinateur et mobile) qui remplace le Google Sheet de stock :
 ## Variables d'environnement (Vercel)
 - `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`
 - `SUPABASE_SERVICE_ROLE_KEY` (serveur uniquement, pour les invitations)
+- `RESEND_API_KEY` (serveur uniquement, envoi des devis par email depuis noreply@keemia.fr)
+- `CRON_SECRET` (facultatif, protège la relance automatique des devis)
