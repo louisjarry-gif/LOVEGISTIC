@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { loadRequests, loadSites, loadProfiles } from '../lib/data'
+import { loadRequests, loadSites, loadProfiles, loadTransfers } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
 import { ACTIVE_STATUSES, PAST_STATUSES, STATUS, normalize } from '../lib/format'
 import { StepsIcon, KeemiaIcon } from '../components/Icons.jsx'
@@ -15,11 +15,11 @@ export default function Requests() {
   const [search, setSearch] = useState('')
   const [group, setGroup] = useState('')
   const [managing, setManaging] = useState(false)
-  const { readOnly, profile } = useAuth()
+  const { readOnly, profile, isStaff, isClientCom } = useAuth()
   const [groups, reloadGroups] = useNamedList('groups')
   const { data, error } = useAsync(async () => {
-    const [requests, sites, profiles] = await Promise.all([loadRequests(), loadSites(), loadProfiles()])
-    return { requests, sites: Object.fromEntries(sites.map((s) => [s.id, s])), profiles }
+    const [requests, sites, profiles, transfers] = await Promise.all([loadRequests(), loadSites(), loadProfiles(), isStaff ? loadTransfers() : {}])
+    return { requests, sites: Object.fromEntries(sites.map((s) => [s.id, s])), profiles, transfers }
   })
 
   const list = useMemo(() => {
@@ -38,7 +38,7 @@ export default function Requests() {
         <h1><StepsIcon size={22} /> Demandes</h1>
         {!readOnly && (
           <div className="actions left">
-            <Link to="/depot/nouvelle" className="btn keemia"><KeemiaIcon size={18} /> Annoncer une livraison au dépôt</Link>
+            {!isClientCom && <Link to="/depot/nouvelle" className="btn keemia"><KeemiaIcon size={18} /> Annoncer une livraison au dépôt</Link>}
             <Link to="/demandes/nouvelle" className="btn primary">+ Nouvelle demande</Link>
           </div>
         )}
@@ -53,7 +53,7 @@ export default function Requests() {
           <option value="">Tous les groupes</option>
           {(groups || []).filter((g) => g.active).map((g) => <option key={g.id} value={g.id} data-no-translate>🎪 {g.name}</option>)}
         </select>
-        {['client', 'admin'].includes(profile.role) && <button type="button" className="btn small ghost" onClick={() => setManaging(true)} title="Créer, renommer ou supprimer des groupes">Gérer les groupes</button>}
+        {['client', 'client_com', 'chef_projet', 'admin'].includes(profile.role) && <button type="button" className="btn small ghost" onClick={() => setManaging(true)} title="Créer, renommer ou supprimer des groupes">Gérer les groupes</button>}
         <select value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">Tous les statuts</option>
           {(tab === 'active' ? ACTIVE_STATUSES : PAST_STATUSES).map((s) => <option key={s} value={s}>{STATUS[s].label}</option>)}
@@ -64,7 +64,7 @@ export default function Requests() {
       {!data ? <Loading /> : list.length === 0 ? <Empty>Aucune demande ici.</Empty> : (
         <div className="list">
           {list.map((r) => (
-            <RequestCard key={r.id} r={r} sites={data.sites} profiles={data.profiles}
+            <RequestCard key={r.id} r={r} sites={data.sites} profiles={data.profiles} transfer={!!data.transfers[r.id]}
               actions={r.kind === 'depot' || readOnly ? null : <Link className="btn small ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>} />
           ))}
         </div>

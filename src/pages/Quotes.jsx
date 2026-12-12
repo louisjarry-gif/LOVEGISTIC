@@ -9,7 +9,7 @@ import { useNamedList, NamedListManager } from '../components/NamedList.jsx'
 
 // Onglet Devis : en cours, modifiés, passés
 export default function Quotes() {
-  const { isStaff, profile } = useAuth()
+  const { canQuote: isStaff, profile } = useAuth()
   const [tab, setTab] = useState('encours')
   const [budget, setBudget] = useState('')
   const [managing, setManaging] = useState(false)
@@ -45,7 +45,7 @@ export default function Quotes() {
     <div className="page">
       <div className="page-head">
         <h1>💶 Devis</h1>
-        {['client', 'admin'].includes(profile.role) && <button className="btn small ghost" onClick={() => setManaging(true)}>Gérer les budgets</button>}
+        {['client', 'chef_projet', 'admin'].includes(profile.role) && <button className="btn small ghost" onClick={() => setManaging(true)}>Gérer les budgets</button>}
       </div>
       <p className="muted small">Total des devis validés par budget (clique pour filtrer) :</p>
       <div className="budget-totals">

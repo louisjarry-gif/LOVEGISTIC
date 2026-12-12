@@ -4,11 +4,11 @@ import { useAuth } from '../lib/auth.jsx'
 import { supabase } from '../lib/supabase'
 import { useCart } from '../lib/cart'
 import Logo from './Logo.jsx'
-import { StepsIcon, TruckIcon } from './Icons.jsx'
+import { StepsIcon, TruckIcon, KeemiaIcon } from './Icons.jsx'
 import LangSwitch from './LangSwitch.jsx'
 
 export default function Layout({ children }) {
-  const { profile, isStaff, isAdmin, isRegisseur, readOnly, signOut } = useAuth()
+  const { profile, isStaff, isAdmin, isRegisseur, isClientCom, isChef, isOffice, isAnimateur, readOnly, signOut } = useAuth()
   const cart = useCart()
   const [unread, setUnread] = useState(0)
 
@@ -27,30 +27,37 @@ export default function Layout({ children }) {
 
   const tabs = isRegisseur ? [
     { to: '/missions', label: 'Mes livraisons', icon: <TruckIcon size={18} /> },
+  ] : isAnimateur ? [] : isClientCom ? [
+    { to: '/animations', label: 'Animations', icon: '🎉' },
+    { to: '/demandes', label: 'Demandes', icon: <StepsIcon size={14} /> },
+    { to: '/sites', label: 'Sites', icon: '📍' },
   ] : [
-    { to: '/superbock', label: 'SuperBock', icon: '🍺' },
-    { to: '/demandes', label: 'Demandes', icon: <StepsIcon size={14} />, wide: true },
-    !readOnly && { to: '/sites', label: 'Sites', icon: '📍' },
-    isStaff && { to: '/stock', label: 'Stock', icon: '📦' },
-    { to: '/planning', label: 'Planning', icon: '📅' },
+    { to: '/superbock', label: 'Superstock', icon: '🍺' },
+    { to: '/animations', label: 'Animations', icon: '🎉' },
+    { to: '/demandes', label: 'Demandes', icon: <StepsIcon size={14} /> },
     { to: '/devis', label: 'Devis', icon: '💶' },
-    isStaff && { to: '/keemia', label: 'Keemia', icon: '🚚' },
+    !readOnly && { to: '/sites', label: 'Sites', icon: '📍' },
+    (isStaff || isChef) && { to: '/stock', label: 'Stock', icon: '📦' },
+    { to: '/planning', label: 'Planning', icon: '📅' },
+    isStaff && { to: '/keemia', label: 'Suivi', icon: '🚚' },
+    isOffice && { to: '/refacturation', label: 'Refacturation', icon: '🧾' },
     isAdmin && { to: '/admin', label: 'Admin', icon: '⚙️' },
   ].filter(Boolean)
 
   return (
     <div className="app">
       <header className="topbar">
-        <Link to="/" className="brand"><Logo /></Link>
+        <Link to="/" className="brand"><Logo /><KeemiaIcon size={22} /></Link>
         <nav className="tabs desktop-only">
-          {tabs.map((t) => <NavLink key={t.to} to={t.to}>{t.wide && <span className="tab-steps">{t.icon}</span>}{t.label}</NavLink>)}
+          {tabs.map((t) => <NavLink key={t.to} to={t.to}>{t.label}</NavLink>)}
         </nav>
         <div className="top-actions">
-          <LangSwitch compact />
           {!isRegisseur && !readOnly && (
-            <Link to="/demandes/nouvelle" className="icon-btn sel-btn" title="Ma sélection : créer une demande">
-              <StepsIcon size={17} />{cart.length > 0 && <span className="badge">{cart.length}</span>}
-            </Link>
+            <div className="pill-group">
+              <Link to="/demandes/nouvelle" className="sel-btn" title="Ma sélection : créer une demande">
+                <StepsIcon size={22} />{cart.length > 0 && <span className="badge">{cart.length}</span>}
+              </Link>
+            </div>
           )}
           <Link to="/notifications" className="icon-btn" title="Notifications">
             🔔{unread > 0 && <span className="badge">{unread}</span>}
@@ -59,14 +66,15 @@ export default function Layout({ children }) {
             {profile.avatar_url ? <img className="avatar-img" src={profile.avatar_url} alt="" /> : (profile.first_name?.[0] || profile.email[0]).toUpperCase()}
           </Link>
           <button className="link desktop-only" onClick={signOut}>Déconnexion</button>
+          <LangSwitch compact />
         </div>
       </header>
       <main className="content">{children}</main>
-      <nav className="bottom-nav mobile-only">
+      {tabs.length > 0 && <nav className="bottom-nav mobile-only">
         {tabs.map((t) => (
-          <NavLink key={t.to} to={t.to}><span className={t.wide ? 'nav-steps' : ''}>{t.icon}</span><small>{t.label}</small></NavLink>
+          <NavLink key={t.to} to={t.to}><span className={typeof t.icon === 'string' ? '' : 'nav-steps'}>{t.icon}</span><small>{t.label}</small></NavLink>
         ))}
-      </nav>
+      </nav>}
     </div>
   )
 }

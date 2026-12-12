@@ -507,3 +507,52 @@ h1, h2, h2.cat-title { font-family: 'Oswald', 'Arial Narrow', sans-serif; font-w
 .budget-chip b { display: block; font-size: 1.05rem; }
 .budget-chip small { color: #777; }
 @media (max-width: 760px) { .topbar .lang-switch.compact button { padding: 3px 4px !important; font-size: 0 !important; gap: 0; } .topbar .lang-switch.compact { padding: 2px; } .topbar .top-actions { gap: .35rem; } }
+
+/* ---------- Lot 6 ---------- */
+/* Fond d'écran : photo du bar Super Bock sous un voile crème (niveau B, 62 %) */
+body::before {
+  content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(rgba(248,243,236,.62), rgba(248,243,236,.62)), url('/fond-ecran-ordinateur.jpg') center top / cover no-repeat;
+}
+@media (max-width: 760px) {
+  body::before { background: linear-gradient(rgba(248,243,236,.62), rgba(248,243,236,.62)), url('/fond-ecran-mobile.jpg') center top / cover no-repeat; }
+}
+.toolbar.sticky { background: rgba(248,243,236,.55); }
+.sticky-actions { background: rgba(248,243,236,.6); }
+
+/* En-tête : logo K de Keemia, panier au même format que le choix de langue */
+.brand { display: inline-flex; align-items: center; gap: .55rem; }
+.brand .keemia-k { box-shadow: none; }
+.pill-group { display: flex; background: rgba(255,255,255,.18); border-radius: 10px; padding: 3px; }
+.pill-group .sel-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; color: #fff; padding: .3rem .7rem !important; border-radius: 8px; background: transparent !important; min-height: 40px; }
+.pill-group .sel-btn:hover { background: rgba(255,255,255,.15) !important; }
+.topbar .lang-switch.compact { background: rgba(255,255,255,.18); }
+@media (max-width: 760px) { .pill-group .sel-btn { min-height: 32px; padding: 2px 6px !important; } }
+
+/* Stock */
+.toolbar .search.short { max-width: 340px; }
+.stock-head-actions { margin-bottom: .9rem; }
+.area-summary { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: 1rem; }
+.area-tile { background: #fff; border-radius: 12px; box-shadow: var(--shadow); padding: .6rem .9rem; min-width: 150px; }
+.area-tile b { display: block; font-size: 1.25rem; }
+.area-tile small { color: var(--muted); }
+.area-tile.click { cursor: pointer; }
+.depot-split { font-size: .75rem; color: var(--muted); }
+.transfer-tag { background: #e0f2f4; color: #05606f; border-radius: 6px; padding: 1px 7px; font-size: .75rem; font-weight: 700; margin-left: 6px; white-space: nowrap; }
+.kit-tag { background: #fef3c7; color: #92400e; border-radius: 6px; padding: 1px 7px; font-size: .72rem; font-weight: 700; margin-left: 6px; }
+.kit-list { margin: .4rem 0; padding: 0; list-style: none; }
+.kit-list li { display: flex; gap: .5rem; align-items: center; padding: .2rem 0; font-size: .9rem; }
+.last-use { margin-top: .6rem; font-size: .9rem; color: var(--muted); }
+.comp-row { display: grid; grid-template-columns: 1fr 80px 150px auto; gap: .5rem; align-items: center; margin-bottom: .4rem; }
+@media (max-width: 600px) { .comp-row { grid-template-columns: 1fr 70px; } }
+.refac-table td.chk { text-align: center; }
+.no-access { max-width: 520px; margin: 3rem auto; text-align: center; }
+.ro-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.area-rule { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.area-rule input { width: 90px; }
+.kit-build { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .6rem; }
+.hero-area { margin-top: .5rem; font-size: .95rem; opacity: .95; }
+.depot-card { padding: .7rem 1rem; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.depot-card select { width: auto; }
+.kit-comp { border-top: 1px dashed var(--line); padding: .4rem 0; }
+.kit-comp.diff { background: #fff7ed; }

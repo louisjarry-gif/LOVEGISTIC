@@ -4,7 +4,7 @@ import { supabase, q, humanError } from '../lib/supabase'
 import { useAsync } from '../lib/useAsync'
 import { loadStock, loadSites, loadProfiles } from '../lib/data'
 import { useAuth } from '../lib/auth.jsx'
-import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel, STATUS } from '../lib/format'
+import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel, STATUS, RETURN_MODES } from '../lib/format'
 import { Loading, ErrorBox, StatusBadge, Thumb, Modal, StateDot } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
 import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon, KeemiaIcon } from '../components/Icons.jsx'
@@ -16,25 +16,38 @@ import { t, confirmT } from '../lib/i18n.jsx'
 export default function RequestDetail() {
   const { id } = useParams()
   const nav = useNavigate()
-  const { isStaff, isRegisseur, profile, readOnly } = useAuth()
+  const { isStaff, isRegisseur, profile, readOnly, canQuote } = useAuth()
   const [error, setError] = useState(null)
   const [modal, setModal] = useState(null)
   const [busy, setBusy] = useState(false)
   const { data, error: loadError, reload } = useAsync(async () => {
-    const [r, events, stock, sites, profiles, assign, proof, quotes] = await Promise.all([
+    const [r, events, stock, sites, profiles, assign, proof, quotes, transfers] = await Promise.all([
       q(supabase.from('requests').select('*, request_lines(*), budgets(name), request_groups(name)').eq('id', id).single()),
       q(supabase.from('request_events').select('*').eq('request_id', id).order('created_at', { ascending: false })),
       loadStock(), loadSites(), loadProfiles(),
       supabase.from('request_assignments').select('*').eq('request_id', id).maybeSingle().then((x) => x.data),
       supabase.rpc('delivery_proof', { p_id: id }).then((x) => x.data),
       supabase.from('quotes').select('*').eq('request_id', id).order('version', { ascending: false }).then((x) => x.data || []),
+      supabase.rpc('requests_needing_transfer').then((x) => (x.data || []).filter((t) => t.request_id === id)),
     ])
     r.request_lines.sort((a, b) => a.position - b.position)
-    return { r, events, stock, sites: Object.fromEntries(sites.map((s) => [s.id, s])), profiles, assign, proof, quotes }
+    return { r, events, stock, sites: Object.fromEntries(sites.map((s) => [s.id, s])), profiles, assign, proof, quotes, transfers }
   }, [id])
 
   if (!data) return <div className="page"><ErrorBox error={loadError} /><Loading /></div>
-  const { r, events, stock, sites, profiles, assign, proof, quotes } = data
+  const { r, events, stock, sites, profiles, assign, proof, quotes, transfers } = data
+  const multiDepot = stock.depots.length > 1
+  const defDepot = stock.depots.find((d) => d.is_default) || stock.depots[0]
+  const reqDepot = stock.depots.find((d) => d.id === r.depot_id) || defDepot
+  const depotLocked = (r.kind !== 'depot' && ['preparee', 'en_livraison', 'livree', 'recuperee', 'terminee', 'annulee'].includes(r.status)) || (r.kind === 'depot' && ['terminee', 'annulee'].includes(r.status))
+  const canDepot = multiDepot && !depotLocked && !readOnly && !isRegisseur && (isStaff || (['client', 'chef_projet'].includes(profile.role) || r.created_by === profile.id) && (isDepot || isRetrait))
+  const depotSplit = (a) => stock.depots.map((d) => (a.depots?.[d.id] ? `${d.name} ${a.depots[d.id]}` : null)).filter(Boolean).join(' · ') || '—'
+  async function changeDepot(v) {
+    setBusy(true); setError(null)
+    const { error } = await supabase.rpc('set_request_depot', { p_id: r.id, p_depot: v === defDepot?.id ? null : v })
+    setBusy(false)
+    if (error) setError(humanError(error)); else reload()
+  }
   const isDepot = r.kind === 'depot'
   const isRetrait = r.kind === 'retrait'
   const activeQuotes = quotes.filter((x) => !['remplacee', 'refusee'].includes(x.status))
@@ -79,7 +92,7 @@ export default function RequestDetail() {
   }
 
   const editable = !isRegisseur && !readOnly && !['en_livraison', 'livree', 'recuperee', 'terminee', 'annulee'].includes(r.status)
-  const canCancel = editable && !(isDepot && r.status !== 'en_livraison') && (isStaff || profile.role === 'client' || r.created_by === profile.id)
+  const canCancel = editable && !(isDepot && r.status !== 'en_livraison') && (isStaff || ['client', 'chef_projet'].includes(profile.role) || r.created_by === profile.id)
   const canDelete = !isRegisseur && !readOnly && !['livree', 'recuperee'].includes(r.status) && !(isDepot && r.status === 'terminee') &&
     (isStaff || (r.created_by === profile.id && ['reservation', 'en_demande', 'annulee'].includes(r.status)))
   const ds = sites[r.delivery_site_id]
@@ -97,6 +110,22 @@ export default function RequestDetail() {
       </div>
       <RequestSteps status={r.status} hasDelivery={r.has_delivery} kind={r.kind} />
       <ErrorBox error={error} />
+
+      {multiDepot && !isRegisseur && (isStaff || isDepot || isRetrait) && (
+        <div className="card depot-card no-print">
+          <strong>🏭 Dépôt {isDepot ? 'de réception' : isRetrait ? 'de mise à disposition' : 'de préparation'} :</strong>{' '}
+          {canDepot
+            ? <select value={reqDepot?.id} disabled={busy} onChange={(e) => changeDepot(e.target.value)}>{stock.depots.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select>
+            : <b>{reqDepot?.name}</b>}
+          {reqDepot?.address && <span className="muted small"> · {reqDepot.address}</span>}
+        </div>
+      )}
+      {isStaff && transfers.length > 0 && (
+        <div className="warn-box no-print">
+          <strong>⇄ Cette demande puise dans un autre dépôt que {reqDepot?.name}.</strong> Transfère le matériel avant la préparation (fiche article, carte « Dépôts ») :
+          <ul>{transfers.map((t) => { const a = stock.byId[t.article_id]; return a ? <li key={t.article_id}><Link to={`/stock/${a.id}`}>{articleName(a)}</Link> <span className="muted small">{a.reference}</span> · demandé {t.needed}, à {reqDepot?.name} : {t.at_depot} ({depotSplit(a)})</li> : null })}</ul>
+        </div>
+      )}
 
       {missing.length > 0 && (
         <div className="warn-box no-print">
@@ -235,7 +264,7 @@ export default function RequestDetail() {
       <div className="card">
         <h3>Matériel</h3>
         <table className="table">
-          <thead><tr><th></th><th>Article</th>{r.has_delivery && <th className="num">{isDepot ? 'Annoncé' : isRetrait ? 'Retiré' : 'Livré'}</th>}{r.has_pickup && <th className="num">{isRetrait ? 'À rapporter' : 'À récupérer'}</th>}<th>Détail</th></tr></thead>
+          <thead><tr><th></th><th>Article</th>{isStaff && multiDepot && !isDepot && <th>Dépôts</th>}{r.has_delivery && <th className="num">{isDepot ? 'Annoncé' : isRetrait ? 'Retiré' : 'Livré'}</th>}{r.has_pickup && <th className="num">{isRetrait ? 'À rapporter' : 'À récupérer'}</th>}<th>Détail</th></tr></thead>
           <tbody>
             {r.request_lines.map((l) => {
               const a = stock.byId[l.article_id] || { name_fr: '?', reference: '?', photos: [] }
@@ -244,6 +273,7 @@ export default function RequestDetail() {
                 <tr key={l.id} className={l.added_at_return ? 'row-added' : ''}>
                   <td><Thumb photos={u?.photos?.length ? u.photos : a.photos} size={40} /></td>
                   <td>{a.pending && isStaff && <Link className="btn small warn float-right" to={`/stock/${a.id}`}>À valider</Link>}<strong>{articleName(a)}</strong><div className="muted small">{u ? unitCode(a, u) : a.individualized && !isDepot ? <>{a.reference} · <em>au choix de la logistique</em></> : a.reference}</div>{a.pending && <div><span className="tag-warn">Nouvel article à valider</span></div>}{l.comment && <div className="small">💬 {l.comment}</div>}</td>
+                  {isStaff && multiDepot && !isDepot && <td className="small">{u ? (stock.depots.find((d) => d.id === u.depot_id) || defDepot)?.name : depotSplit(a)}</td>}
                   {r.has_delivery && <td className="num">{l.qty_delivery}</td>}
                   {r.has_pickup && <td className="num">{l.qty_pickup}</td>}
                   <td className="small"><LineDetail l={l} a={a} stock={stock} /></td>
@@ -259,7 +289,7 @@ export default function RequestDetail() {
       <div className="actions no-print">
         <button className="btn ghost" onClick={() => window.print()}>🖨 Imprimer / PDF</button>
         {!isDepot && !isRegisseur && !readOnly && <Link className="btn ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>}
-        {editable && (isStaff || profile.role === 'client' || r.created_by === profile.id) && (
+        {editable && (isStaff || ['client', 'chef_projet'].includes(profile.role) || r.created_by === profile.id) && (
           <>
             <Link className="btn primary" to={isDepot ? `/depot/${r.id}/modifier` : `/demandes/${r.id}/modifier`}>{r.status === 'reservation' ? 'Modifier / envoyer à Keemia' : 'Modifier'}</Link>
           </>
@@ -277,7 +307,7 @@ export default function RequestDetail() {
         </div>
       )}
 
-      {!isRegisseur && !isDepot && (isStaff || quotes.length > 0) && (
+      {!isRegisseur && !isDepot && (canQuote || quotes.length > 0) && (
         <div className="card no-print">
           <h3>💶 Devis</h3>
           {quotes.length === 0 && <p className="muted small">Aucun devis pour cette demande.</p>}
@@ -290,7 +320,7 @@ export default function RequestDetail() {
               </Link>
             ))}
           </div>
-          {isStaff && <div className="actions left"><Link className="btn" to={`/devis/nouveau?demande=${r.id}`}>+ Créer un devis</Link></div>}
+          {canQuote && <div className="actions left"><Link className="btn" to={`/devis/nouveau?demande=${r.id}`}>+ Créer un devis</Link></div>}
         </div>
       )}
 
@@ -349,7 +379,10 @@ function LineDetail({ l, a, stock }) {
   }
   if (l.returned) {
     let back
-    if (l.returned.units) back = l.returned.units.filter((u) => u.returned).map((u) => `${stock.unitById[u.id] ? unitCode(a, stock.unitById[u.id]) : '?'} (${stateLabel(u.state)})`).join(', ') || 'rien'
+    if (a.is_kit) {
+      const comps = Object.entries(l.returned.components || {}).map(([id, c]) => { const n = STATES.reduce((s, st) => s + (+c[st.key] || 0), 0); return n ? `${n} ${articleName(stock.byId[id]) || '?'}` : null }).filter(Boolean)
+      back = `${+l.returned.kits || 0} kit(s) complet(s)` + (comps.length ? ` + pièces : ${comps.join(', ')}` : '')
+    } else if (l.returned.units) back = l.returned.units.filter((u) => u.returned).map((u) => `${stock.unitById[u.id] ? unitCode(a, stock.unitById[u.id]) : '?'} (${stateLabel(u.state)})`).join(', ') || 'rien'
     else back = STATES.filter((s) => +l.returned[s.key] > 0).map((s) => `${l.returned[s.key]} ${s.label.toLowerCase()}`).join(', ') || 'rien'
     parts.push((l.added_at_return ? '➕ Non prévu, revenu : ' : 'Revenu : ') + back)
   }
@@ -412,13 +445,13 @@ function PrepareModal({ r, stock, onClose, onDone }) {
         const total = a.individualized ? al.units.length : (+al.bon || 0) + (+al.moyen || 0) + (+al.mauvais || 0)
         return (
           <div key={l.id} className={'prep-line' + (total !== l.qty_delivery ? ' conflict' : '')}>
-            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · demandé : {l.qty_delivery} · sélectionné : {total}</div>{a.pending && <div className="warn-box small">Nouvel article proposé par le client : valide-le et indique le stock avant de préparer.</div>}</div>{a.pending && <Link className="btn small warn" to={`/stock/${a.id}`}>À valider</Link>}</div>
+            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · demandé : {l.qty_delivery} · sélectionné : {total}{stock.depots.length > 1 && <> · 🏭 {stock.depots.map((d) => (a.depots?.[d.id] ? `${d.name} ${a.depots[d.id]}` : null)).filter(Boolean).join(' · ')}</>}</div>{a.pending && <div className="warn-box small">Nouvel article proposé par le client : valide-le et indique le stock avant de préparer.</div>}</div>{a.pending && <Link className="btn small warn" to={`/stock/${a.id}`}>À valider</Link>}</div>
             {a.individualized ? (
               <div className="unit-pick">
                 {a.units.filter((u) => (u.in_stock && u.state !== 'hs') || al.units.includes(u.id)).map((u) => (
                   <label key={u.id} className="check">
                     <input type="checkbox" checked={al.units.includes(u.id)} onChange={(e) => setAlloc({ ...alloc, [l.id]: { units: e.target.checked ? [...al.units, u.id] : al.units.filter((x) => x !== u.id) } })} />
-                    {unitCode(a, u)} <StateDot state={u.state} />
+                    {unitCode(a, u)} <StateDot state={u.state} />{stock.depots.length > 1 && u.depot_id && <small className="muted"> {stock.depots.find((d) => d.id === u.depot_id)?.name}</small>}
                   </label>
                 ))}
               </div>
@@ -446,6 +479,9 @@ function ReturnModal({ r, stock, onClose, onDone }) {
   const lines = r.request_lines.filter((l) => l.qty_pickup > 0 || l.qty_delivery > 0)
   const [rows, setRows] = useState(() => lines.map((l) => {
     const a = stock.byId[l.article_id]
+    if (a.is_kit) {
+      return { line_id: l.id, article_id: a.id, kits: 0, comment: '', components: Object.fromEntries(a.components.map((c) => [c.article_id, { bon: c.return_mode === 'doit' ? l.qty_pickup * c.qty : 0, moyen: 0, mauvais: 0, hs: 0 }])) }
+    }
     if (a.individualized) {
       const ids = l.prepared?.units || (l.unit_id ? [l.unit_id] : [])
       return { line_id: l.id, article_id: a.id, units: ids.map((id) => ({ id, returned: true, state: stock.unitById[id]?.state || 'bon' })), comment: '' }
@@ -477,6 +513,7 @@ function ReturnModal({ r, stock, onClose, onDone }) {
         const a = stock.byId[x.article_id]
         const l = lines.find((y) => y.id === x.line_id)
         const planned = l ? l.qty_pickup : 0
+        if (a.is_kit) return <KitReturn key={i} x={x} a={a} planned={planned} stock={stock} onChange={(patch) => upd(i, patch)} />
         const back = a.individualized ? x.units.filter((u) => u.returned).length : (+x.bon || 0) + (+x.moyen || 0) + (+x.mauvais || 0) + (+x.hs || 0)
         const diff = back !== planned || (!a.individualized && (+x.moyen || +x.mauvais || +x.hs)) || x.extra
         return (
@@ -517,11 +554,48 @@ function ReturnModal({ r, stock, onClose, onDone }) {
         )
       })}
       <h4>Matériel revenu non prévu</h4>
-      <ArticleSearch stock={stock} onPick={addExtra} placeholder="Ajouter une référence revenue en plus…" />
+      <ArticleSearch stock={stock} onPick={addExtra} filter={(a) => !a.is_kit} placeholder="Ajouter une référence revenue en plus…" />
       <div className="actions">
         <button className="btn ghost" onClick={onClose}>Annuler</button>
         <button className="btn primary" disabled={busy} onClick={submit}>Valider le retour et réintégrer le stock</button>
       </div>
     </Modal>
+  )
+}
+
+// Retour d'un kit : kits revenus complets, puis contrôle pièce par pièce selon la règle de retour de chaque composant
+function KitReturn({ x, a, planned, stock, onChange }) {
+  const kits = Math.min(+x.kits || 0, planned)
+  const setComp = (id, k, v) => onChange({ components: { ...x.components, [id]: { ...x.components[id], [k]: v } } })
+  return (
+    <div className="prep-line">
+      <div className="prep-head">
+        <Thumb photos={a.photos} size={40} />
+        <div className="grow"><strong>🧰 {articleName(a)}</strong><div className="muted small">{a.reference} · kits sortis : {planned}</div></div>
+        <label className="small">Kits revenus complets <input className="tiny-input" type="number" min="0" max={planned} value={x.kits} onChange={(e) => onChange({ kits: e.target.value })} /></label>
+      </div>
+      <p className="muted small">Pièces revenues des {planned - kits} kit(s) incomplet(s) (elles retournent dans le stock de chaque article) :</p>
+      {a.components.map((c) => {
+        const b = stock.byId[c.article_id]
+        if (!b) return null
+        const v = x.components[c.article_id] || {}
+        const got = STATES.reduce((s, st) => s + (+v[st.key] || 0), 0)
+        const expected = (planned - kits) * c.qty
+        const short = c.return_mode === 'doit' && got < expected
+        return (
+          <div key={c.article_id} className={'kit-comp' + (short ? ' diff' : '')}>
+            <div className="small"><strong>{articleName(b)}</strong> <span className="muted">{b.reference} · {RETURN_MODES[c.return_mode]}{c.return_mode !== 'non' && ` · attendu ${c.return_mode === 'doit' ? '' : "jusqu'à "}${expected}`}</span></div>
+            <div className="state-inputs">
+              {STATES.map((st) => (
+                <label key={st.key} style={{ color: st.color }}>{st.label}
+                  <input type="number" min="0" value={v[st.key] ?? 0} onChange={(e) => setComp(c.article_id, st.key, e.target.value)} />
+                </label>
+              ))}
+            </div>
+          </div>
+        )
+      })}
+      <input className="small-input" placeholder="Commentaire" value={x.comment} onChange={(e) => onChange({ comment: e.target.value })} />
+    </div>
   )
 }

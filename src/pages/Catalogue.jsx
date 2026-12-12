@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useStock } from '../lib/data'
 import { cart, useCart } from '../lib/cart'
 import { useAuth } from '../lib/auth.jsx'
-import { articleName, catLabel, normalize, unitCode } from '../lib/format'
+import { articleName, catLabel, normalize, unitCode, fmtDate, fmtM2, fmtPallets, RETURN_MODES } from '../lib/format'
+import { supabase } from '../lib/supabase'
+import { useAsync } from '../lib/useAsync'
 import { Modal, Gallery, StateCounts, StateDot, Thumb, Loading, ErrorBox, Empty, ArticleDocs } from '../components/ui.jsx'
 import { StepsIcon, WarnSign } from '../components/Icons.jsx'
 import { useLang } from '../lib/i18n.jsx'
@@ -13,9 +15,10 @@ const T = {
   fr: { search: 'Rechercher un article (ex. : frigo, parasol, ecocup…)', all: 'Tout', empty: 'Afficher les articles épuisés', inStock: 'en stock', add: 'Ajouter à ma sélection', units: 'Références individualisées', choose: 'Choisir', chosen: 'Sélectionné', qty: 'Quantité', selection: 'Ma sélection', create: 'Créer la demande', noResult: 'Aucun article ne correspond à ta recherche.', out: 'Sorti', anyUnit: 'Ou laisser Keemia choisir les références :', dims: 'Dimensions', weight: 'Poids', length: 'L', width: 'l', height: 'H', bad: 'Contient des pièces en mauvais état' },
 }
 
-export default function Catalogue() {
+export default function Catalogue({ animations }) {
   const { data, error } = useStock()
-  const { isStaff } = useAuth()
+  const { isStaff, isClientCom } = useAuth()
+  const { data: area } = useAsync(() => (animations ? Promise.resolve(null) : supabase.rpc('storage_summary').then((r) => r.data)), [animations])
   const selection = useCart()
   const { lang } = useLang()
   const [search, setSearch] = useState('')
@@ -30,13 +33,14 @@ export default function Catalogue() {
     const s = normalize(search).trim()
     return data.list.filter((a) => {
       if (a.pending && !isStaff) return false
+      if (animations && !(a.is_kit && a.kit_animations)) return false
       if (cat && a.category !== cat) return false
       if (!showEmpty && a.total === 0 && !s) return false
       if (!s) return true
       const hay = normalize([a.name_fr, a.name_en, a.name_pt, a.reference, a.subcategory, catLabel(a.category, 'fr'), catLabel(a.category, 'en'), catLabel(a.category, 'pt')].join(' '))
       return s.split(/\s+/).every((w) => hay.includes(w))
     })
-  }, [data, search, cat, showEmpty, isStaff])
+  }, [data, search, cat, showEmpty, isStaff, animations])
 
   const grouped = useMemo(() => {
     const g = {}
@@ -48,8 +52,14 @@ export default function Catalogue() {
     <div className="page">
       <section className="hero">
         <div>
-          <h1><em>Super Bock</em> - Stock Keemia</h1>
-          <p>Consulte le matériel disponible et prépare tes demandes de livraison et de récupération.</p>
+          {animations ? <>
+            <h1><em>Animations</em> - Kits Super Bock</h1>
+            <p>Les kits prêts pour vos animations : ajoute-les à ta sélection et crée ta demande de livraison.</p>
+          </> : <>
+            <h1><em>Super Bock</em> - Superstock Keemia</h1>
+            <p>Consulte le matériel disponible et prépare tes demandes de livraison et de récupération.</p>
+          </>}
+          {area && !isClientCom && <p className="hero-area">📐 Surface occupée au dépôt : <b>{fmtM2(area.m2)}</b> · {fmtPallets(area.m2)}</p>}
         </div>
       </section>
 
@@ -78,7 +88,7 @@ export default function Catalogue() {
                   </div>
                   <div className="article-info">
                     <strong>{articleName(a, lang)}</strong>
-                    <small className="muted">{a.reference}</small>
+                    <small className="muted">{a.reference}{a.is_kit && <span className="kit-tag">🧰 Kit</span>}</small>
                     <QtyLine a={a} t={t} />
                     <StateCounts stock={a.stock} compact />
                   </div>
@@ -123,6 +133,14 @@ function ArticleModal({ a, stock, lang, t, onClose }) {
           {a.instruction && <p className="note">ℹ️ {a.instruction}</p>}
           {lang !== 'fr' && <p className="muted small">FR : {a.name_fr}</p>}
           <ArticleDocs a={a} />
+          {a.is_kit && a.components.length > 0 && (
+            <>
+              <h4>🧰 Contenu du kit</h4>
+              <ul className="kit-list">
+                {a.components.map((c) => { const b = stock.byId[c.article_id]; return b ? <li key={c.article_id}><Thumb photos={b.photos} size={32} /><span className="grow">{c.qty} × {articleName(b, lang)}</span><small className="muted">{RETURN_MODES[c.return_mode]}</small></li> : null })}
+              </ul>
+            </>
+          )}
 
           {a.individualized ? (
             <>
@@ -145,11 +163,28 @@ function ArticleModal({ a, stock, lang, t, onClose }) {
             <label>{t.qty} <input type="number" min="1" value={qty} onChange={(e) => setQty(Math.max(1, +e.target.value || 1))} /></label>
             <button className="btn primary" onClick={() => add(null, qty)}>{t.add}</button>
           </div>}
+          <LastUse a={a} />
           {added && <LinkedBox added={added} onDone={onClose} />}
         </div>
       </div>
     </Modal>
   )
+}
+
+// Dernière utilisation : date et nom de la dernière demande où l'article est sorti
+function LastUse({ a }) {
+  const [last, setLast] = useState(undefined)
+  useEffect(() => {
+    let alive = true
+    supabase.from('requests').select('title, delivery_at, request_lines!inner(article_id)')
+      .eq('request_lines.article_id', a.id).in('status', ['preparee', 'en_livraison', 'livree', 'recuperee', 'terminee'])
+      .neq('kind', 'depot').order('delivery_at', { ascending: false, nullsFirst: false }).limit(1)
+      .then(({ data }) => alive && setLast(data?.[0] || null))
+    return () => { alive = false }
+  }, [a.id])
+  if (last === undefined) return null
+  if (!last && !a.last_use) return <p className="last-use">Date de dernière utilisation : jamais utilisé</p>
+  return <p className="last-use">Date de dernière utilisation : <b>{fmtDate(last?.delivery_at || a.last_use)}</b>{last && <> - <span data-no-translate>{last.title}</span></>}</p>
 }
 
 export function Dimensions({ a, t }) {

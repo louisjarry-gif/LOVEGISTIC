@@ -20,6 +20,7 @@ export default function InboundEdit() {
   const { isStaff, profile } = useAuth()
   const { data: stock, reload } = useStock()
   const [h, setH] = useState({ title: '', delivery_at: '', comments: '', parcels: '', pallets: '', total_weight_kg: '' })
+  const [depot, setDepot] = useState(null)
   const [titleTouched, setTitleTouched] = useState(false)
   const [lines, setLines] = useState(() => (restock || []).map((x) => ({ article_id: x.article_id, qty_delivery: x.qty, comment: '' })))
   const [existing, setExisting] = useState(null)
@@ -33,6 +34,7 @@ export default function InboundEdit() {
       setExisting(r)
       setH({ title: r.title, delivery_at: toLocalInput(r.delivery_at), comments: r.comments || '', parcels: r.parcels ?? '', pallets: r.pallets ?? '', total_weight_kg: r.total_weight_kg ?? '' })
       setTitleTouched(true)
+      setDepot(r.depot_id)
       setLines(r.request_lines.sort((a, b) => a.position - b.position).map((l) => ({ article_id: l.article_id, qty_delivery: l.qty_delivery, comment: l.comment || '' })))
     }).catch((e) => setError(e.message))
   }, [id])
@@ -66,6 +68,10 @@ export default function InboundEdit() {
     if (!payload.length) return setError('Ajoute au moins un article.')
     setBusy(true); setError(null)
     const { data, error } = await supabase.rpc('save_inbound', { p_id: id || null, p_header: { ...head, delivery_at: fromLocalInput(h.delivery_at) }, p_lines: payload })
+    if (!error && (depot || existing?.depot_id) && depot !== existing?.depot_id) {
+      const res = await supabase.rpc('set_request_depot', { p_id: data, p_depot: depot })
+      if (res.error) { setBusy(false); return setError(humanError(res.error)) }
+    }
     setBusy(false)
     if (error) setError(humanError(error)); else nav('/demandes/' + data)
   }
@@ -79,6 +85,13 @@ export default function InboundEdit() {
       <p className="muted">Préviens Keemia du matériel qui va arriver au dépôt. À la réception, Keemia contrôle et l'intègre au stock, et tu es notifié.</p>
       <ErrorBox error={error} />
       <div className="card">
+        {stock.depots.length > 1 && (
+          <Field label="Dépôt de livraison" required>
+            <select value={depot || stock.depots.find((d) => d.is_default)?.id || ''} onChange={(e) => setDepot(stock.depots.find((d) => d.id === e.target.value)?.is_default ? null : e.target.value)}>
+              {stock.depots.map((d) => <option key={d.id} value={d.id}>{d.name}{d.address ? ` · ${d.address}` : ''}</option>)}
+            </select>
+          </Field>
+        )}
         <Field label="Arrivée prévue au dépôt" required><DateTimePicker slots={[[570, 750], [840, 1080]]} value={h.delivery_at} onChange={(v) => setH({ ...h, delivery_at: v })} /><span className="muted small">Créneaux de réception : 9h30-12h30 et 14h-18h</span></Field>
         <Field label="Titre" required hint={titleTouched ? null : 'Rempli automatiquement, modifiable'}><input value={title} onChange={(e) => { setTitleTouched(true); setH({ ...h, title: e.target.value }) }} /></Field>
         <div className="row3">

@@ -21,7 +21,7 @@ const EMPTY = {
   title: '', kind: 'evenement', budget_id: null, group_id: null, presentation_url: '', presentation_name: '',
   period_mode: 'periode', has_delivery: true, has_pickup: true,
   delivery_site_id: null, delivery_at: '', delivery_installation: true, delivery_comment: '',
-  pickup_site_id: null, pickup_at: '', pickup_uninstallation: true, pickup_comment: '', comments: '',
+  pickup_site_id: null, pickup_at: '', pickup_uninstallation: true, pickup_comment: '', comments: '', depot_id: null,
 }
 
 export default function RequestEdit() {
@@ -30,8 +30,8 @@ export default function RequestEdit() {
   const fromId = params.get('from')
   const nav = useNavigate()
   const { data: stock, reload: reloadStock } = useStock()
-  const { isStaff, profile } = useAuth()
-  const canManageLists = ['client', 'admin'].includes(profile.role)
+  const { isStaff, isClientCom, profile } = useAuth()
+  const canManageLists = ['client', 'client_com', 'chef_projet', 'admin'].includes(profile.role)
   const [budgets, reloadBudgets] = useNamedList('budgets')
   const [groups, reloadGroups] = useNamedList('groups')
   const [uploading, setUploading] = useState(false)
@@ -261,6 +261,13 @@ export default function RequestEdit() {
       {isRetrait && (
         <div className="card">
           <h3><KeemiaIcon /> Mise à disposition au dépôt Keemia</h3>
+          {stock?.depots.length > 1 && (
+            <Field label="Dépôt" required>
+              <select value={h.depot_id || stock.depots.find((d) => d.is_default)?.id || ''} onChange={(e) => set('depot_id', stock.depots.find((d) => d.id === e.target.value)?.is_default ? null : e.target.value)}>
+                {stock.depots.map((d) => <option key={d.id} value={d.id}>{d.name}{d.address ? ` · ${d.address}` : ''}</option>)}
+              </select>
+            </Field>
+          )}
           <Field label="Date et heure de récupération au dépôt" required hint="Créneaux : 9h30-12h30 et 14h-18h">
             <DateTimePicker slots={DEPOT_SLOTS} value={h.delivery_at} onChange={(v) => set('delivery_at', v)} />
           </Field>
@@ -361,8 +368,8 @@ export default function RequestEdit() {
             <button type="button" className="link small" onClick={() => setSuggest([])}>Non merci</button>
           </div>
         )}
-        <ArticleSearch stock={stock} onPick={addArticle} filter={(a) => !a.pending || isStaff || a.proposed_by === profile.id} />
-        <button type="button" className="link small propose-link" onClick={() => setProposing(true)}>+ L'article n'existe pas dans le stock ? Proposer un nouvel article</button>
+        <ArticleSearch stock={stock} onPick={addArticle} filter={(a) => (isClientCom ? a.is_kit && a.kit_animations : !a.pending || isStaff || a.proposed_by === profile.id)} placeholder={isClientCom ? 'Ajouter un kit Animations…' : undefined} />
+        {!isClientCom && <button type="button" className="link small propose-link" onClick={() => setProposing(true)}>+ L'article n'existe pas dans le stock ? Proposer un nouvel article</button>}
       </div>
       {picking && <UnitPicker a={picking} taken={lines.filter((l) => l.unit_id).map((l) => l.unit_id)} onClose={() => setPicking(null)} onDone={(picks) => { addLines(picking, picks); setPicking(null) }} />}
       {short && (

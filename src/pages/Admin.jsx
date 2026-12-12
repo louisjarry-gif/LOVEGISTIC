@@ -10,15 +10,16 @@ import { loadCategories } from '../lib/data'
 export default function Admin() {
   const { profile: me } = useAuth()
   const { data, error, reload } = useAsync(async () => {
-    const [users, settings, vehicles, rates, cats, subs] = await Promise.all([
+    const [users, settings, vehicles, rates, cats, subs, depots] = await Promise.all([
       q(supabase.from('profiles').select('*').order('created_at')),
       q(supabase.from('settings').select('*')),
       q(supabase.from('vehicles').select('*').order('name')),
       q(supabase.from('quote_rates').select('*').order('category').order('position')),
       q(supabase.from('categories').select('*').order('position').order('name_fr')),
       q(supabase.from('subcategories').select('*').order('name')),
+      q(supabase.from('depots').select('*').order('position')),
     ])
-    return { users, vehicles, rates, cats, subs, alertEmails: settings.find((s) => s.key === 'alert_emails')?.value || [], validators: settings.find((s) => s.key === 'quote_validators')?.value || [] }
+    return { users, vehicles, rates, cats, subs, alertEmails: settings.find((s) => s.key === 'alert_emails')?.value || [], validators: settings.find((s) => s.key === 'quote_validators')?.value || [], storage: settings.find((s) => s.key === 'storage')?.value || {}, depots }
   })
   const [inv, setInv] = useState({ email: '', first_name: '', last_name: '', role: 'client' })
   const [msg, setMsg] = useState(null)
@@ -110,6 +111,8 @@ export default function Admin() {
         </div>
       </div>
 
+      <StorageSettings value={data.storage} op={tableOp} />
+      <Depots list={data.depots} op={tableOp} />
       <Categories cats={data.cats} subs={data.subs} op={tableOp} />
       <Vehicles list={data.vehicles} op={tableOp} />
       <Rates list={data.rates} op={tableOp} />
@@ -126,6 +129,51 @@ export default function Admin() {
         <p className="muted small">Adresses qui recevront un email quand un article passe sous son seuil d'alerte (une par ligne).</p>
         <textarea rows={4} value={emails ?? data.alertEmails.join('\n')} onChange={(e) => setEmails(e.target.value)} />
         <div className="actions"><button className="btn" onClick={saveEmails}>Enregistrer</button></div>
+      </div>
+    </div>
+  )
+}
+
+// Superficie : ajustement au réel (allées, zone de préparation) et tarifs de stockage
+function StorageSettings({ value, op }) {
+  const [v, setV] = useState({ adjust_pct: value.adjust_pct ?? 0, adjust_m2: value.adjust_m2 ?? 0, rate_m2: value.rate_m2 ?? 0, rate_pallet: value.rate_pallet ?? 0 })
+  const num = (x) => +String(x).replace(',', '.') || 0
+  const f = (k, label, hint) => <Field label={label} hint={hint}><input inputMode="decimal" value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></Field>
+  return (
+    <div className="card">
+      <h3>📐 Superficie de stockage</h3>
+      <p className="muted small">La surface occupée est calculée article par article (règle « x articles = y m² », sinon longueur × largeur). L'ajustement au réel ajoute les allées et la zone de préparation. Super Bock ne voit que le total ajusté. Le pic du mois sert à la refacturation.</p>
+      <div className="row2">
+        {f('adjust_pct', 'Ajustement au réel (%)', 'Ex. : 30 = +30 % de surface')}
+        {f('adjust_m2', 'Ajustement fixe (m²)', 'Ajouté au total')}
+      </div>
+      <div className="row2">
+        {f('rate_m2', 'Tarif de stockage (€ HT / m² / mois)')}
+        {f('rate_pallet', 'Tarif de stockage (€ HT / palette / mois)', 'Palette 80 × 120 cm = 0,96 m²')}
+      </div>
+      <div className="actions"><button className="btn" onClick={() => op(supabase.from('settings').upsert({ key: 'storage', value: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, num(x)])) }))}>Enregistrer</button></div>
+    </div>
+  )
+}
+
+// Dépôts Keemia (K-Noisy, K-Montreuil…)
+function Depots({ list, op }) {
+  const [n, setN] = useState({ name: '', address: '' })
+  return (
+    <div className="card">
+      <h3>🏭 Dépôts</h3>
+      <p className="muted small">Le dépôt principal reçoit par défaut le stock et les demandes. Le client choisit le dépôt pour une mise à disposition ou une livraison au dépôt.</p>
+      {list.map((d) => (
+        <div key={d.id} className="admin-row">
+          <input className="grow" defaultValue={d.name} onBlur={(e) => e.target.value.trim() && e.target.value !== d.name && op(supabase.from('depots').update({ name: e.target.value.trim() }).eq('id', d.id))} />
+          <input className="grow" defaultValue={d.address} placeholder="Adresse" onBlur={(e) => e.target.value !== d.address && op(supabase.from('depots').update({ address: e.target.value }).eq('id', d.id))} />
+          {d.is_default ? <span className="tag ok">Principal</span> : <label className="check small"><input type="checkbox" checked={d.active} onChange={(e) => op(supabase.from('depots').update({ active: e.target.checked }).eq('id', d.id))} /> Actif</label>}
+        </div>
+      ))}
+      <div className="admin-row">
+        <input className="grow" placeholder="Nouveau dépôt (ex. : K-Lyon)" value={n.name} onChange={(e) => setN({ ...n, name: e.target.value })} />
+        <input className="grow" placeholder="Adresse" value={n.address} onChange={(e) => setN({ ...n, address: e.target.value })} />
+        <button className="btn small" disabled={!n.name.trim()} onClick={() => { op(supabase.from('depots').insert({ name: n.name.trim(), address: n.address, position: list.length + 1 })); setN({ name: '', address: '' }) }}>+ Ajouter</button>
       </div>
     </div>
   )

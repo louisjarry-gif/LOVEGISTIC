@@ -5,19 +5,23 @@ import { loadStock, loadProfiles } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
 import { uploadPhoto, uploadFile } from '../lib/upload'
 import SubcategorySelect from '../components/SubcategorySelect.jsx'
-import { CATEGORIES, STATES, fmtDateTime, personName, unitCode, stateLabel } from '../lib/format'
+import { CATEGORIES, STATES, RETURN_MODES, fmtDateTime, personName, unitCode, stateLabel, fmtM2 } from '../lib/format'
+import { useAuth } from '../lib/auth.jsx'
 import { Loading, ErrorBox, Field, Thumb } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
 import { articleName } from '../lib/format'
 import { confirmT } from '../lib/i18n.jsx'
 
 const DIMS = [['length_cm', 'Longueur (cm)'], ['width_cm', 'Largeur (cm)'], ['height_cm', 'Hauteur (cm)'], ['diameter_cm', 'Diamètre (cm)'], ['weight_kg', 'Poids (kg)']]
-const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', length_cm: '', width_cm: '', height_cm: '', diameter_cm: '', weight_kg: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0 }
+const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', length_cm: '', width_cm: '', height_cm: '', diameter_cm: '', weight_kg: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0, area_units: '', area_m2: '', is_kit: false, kit_animations: false }
 
 export default function ArticleEdit() {
   const { id } = useParams()
   const isNew = id === 'nouveau'
   const nav = useNavigate()
+  const { isStaff } = useAuth()
+  const ro = !isStaff
+  const [adjDepot, setAdjDepot] = useState('')
   const { data, error: loadError, reload } = useAsync(async () => {
     const stock = await loadStock()
     if (isNew) return { stock, a: null, movements: [], profiles: await loadProfiles() }
@@ -36,7 +40,7 @@ export default function ArticleEdit() {
   useEffect(() => {
     if (!data) return
     const a = data.a
-    setF(a ? { ...NEW, ...a, dluo: a.dluo || '', alert_threshold: a.alert_threshold ?? '', ...Object.fromEntries(DIMS.map(([k]) => [k, a[k] ?? ''])) } : { ...NEW })
+    setF(a ? { ...NEW, ...a, dluo: a.dluo || '', alert_threshold: a.alert_threshold ?? '', area_units: a.area_units ?? '', area_m2: a.area_m2 ?? '', ...Object.fromEntries(DIMS.map(([k]) => [k, a[k] ?? ''])) } : { ...NEW })
   }, [data])
 
   if (!data || !f) return <div className="page"><ErrorBox error={loadError} /><Loading /></div>
@@ -52,11 +56,14 @@ export default function ArticleEdit() {
         category: f.category, subcategory: f.subcategory.trim().toUpperCase(), conditioning: f.conditioning, comment: f.comment, instruction: f.instruction,
         dluo: f.dluo || null, alert_threshold: f.alert_threshold === '' ? null : +f.alert_threshold, updated_at: new Date().toISOString(),
         ...Object.fromEntries(DIMS.map(([k]) => [k, f[k] === '' || f[k] == null ? null : +String(f[k]).replace(',', '.')])),
+        area_units: f.area_units === '' || f.area_m2 === '' ? null : Math.max(1, +f.area_units || 1),
+        area_m2: f.area_units === '' || f.area_m2 === '' ? null : +String(f.area_m2).replace(',', '.'),
+        is_kit: !!f.is_kit, kit_animations: !!f.is_kit && !!f.kit_animations,
       }
       if (!a?.individualized) Object.assign(payload, { qty_good: +f.qty_good || 0, qty_medium: +f.qty_medium || 0, qty_bad: +f.qty_bad || 0, qty_hs: +f.qty_hs || 0 })
       if (isNew) {
         const created = await q(supabase.from('articles').insert(payload).select().single())
-        await supabase.rpc('log_adjustment', { p_article: created.id, p_before: {}, p_after: { bon: payload.qty_good, moyen: payload.qty_medium, mauvais: payload.qty_bad, hs: payload.qty_hs }, p_note: 'Création de l\'article' })
+        await supabase.rpc('log_adjustment', { p_article: created.id, p_before: {}, p_after: { bon: payload.qty_good, moyen: payload.qty_medium, mauvais: payload.qty_bad, hs: payload.qty_hs }, p_note: 'Création de l\'article', p_depot: adjDepot || null })
         nav(`/stock/${created.id}`, { replace: true })
         return
       }
@@ -64,7 +71,7 @@ export default function ArticleEdit() {
       if (!a.individualized) {
         await supabase.rpc('log_adjustment', { p_article: a.id,
           p_before: { bon: a.qty_good, moyen: a.qty_medium, mauvais: a.qty_bad, hs: a.qty_hs },
-          p_after: { bon: payload.qty_good, moyen: payload.qty_medium, mauvais: payload.qty_bad, hs: payload.qty_hs }, p_note: note || 'Ajustement manuel' })
+          p_after: { bon: payload.qty_good, moyen: payload.qty_medium, mauvais: payload.qty_bad, hs: payload.qty_hs }, p_note: note || 'Ajustement manuel', p_depot: adjDepot || null })
       }
       setNote(''); setMsg('Article enregistré.'); reload()
     } catch (err) { setError(err.message) } finally { setBusy(false) }
@@ -174,6 +181,8 @@ export default function ArticleEdit() {
         </div>
       )}
 
+      {ro && <div className="info-box">Consultation seulement : les modifications du stock sont réservées à la logistique.</div>}
+      <fieldset className="ro-fieldset" disabled={ro}>
       <form onSubmit={save} className="card form">
         <div className="row2">
           <Field label="Référence" required><input value={f.reference} onChange={set('reference')} required /></Field>
@@ -201,12 +210,23 @@ export default function ArticleEdit() {
               <label>HS<input type="number" min="0" value={f.qty_hs} onChange={set('qty_hs')} /></label>
             </div>
             {!isNew && <Field label="Motif si tu changes les quantités"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex. : inventaire, casse, réassort…" /></Field>}
+            {data.stock.depots.length > 1 && <Field label="Dépôt concerné par le changement de quantité"><select value={adjDepot} onChange={(e) => setAdjDepot(e.target.value)}>{data.stock.depots.map((d) => <option key={d.id} value={d.is_default ? '' : d.id}>{d.name}</option>)}</select></Field>}
           </>
         )}
         <div className="dims-inputs">
           {DIMS.map(([k, label]) => (
             <label key={k}>{label}<input inputMode="decimal" value={f[k]} onChange={set(k)} /></label>
           ))}
+        </div>
+        <Field label="Superficie occupée au sol" hint={`Pour les articles empilables. Sans règle : longueur × largeur${f.length_cm && f.width_cm ? ` (${fmtM2(f.length_cm * f.width_cm / 10000)} par article)` : ''}.`} div>
+          <div className="area-rule">
+            <input type="number" min="1" placeholder="x" value={f.area_units} onChange={set('area_units')} /> article(s) =
+            <input inputMode="decimal" placeholder="y" value={f.area_m2} onChange={set('area_m2')} /> m²
+          </div>
+        </Field>
+        <div className="row2">
+          <label className="check"><input type="checkbox" checked={!!f.is_kit} onChange={(e) => setF({ ...f, is_kit: e.target.checked })} /> 🧰 Cet article est un kit (composé d'autres articles)</label>
+          {f.is_kit && <label className="check"><input type="checkbox" checked={!!f.kit_animations} onChange={(e) => setF({ ...f, kit_animations: e.target.checked })} /> 🎉 Affecté aux Animations</label>}
         </div>
         <Field label="Conditionnement / état / DLUO"><input value={f.conditioning} onChange={set('conditioning')} /></Field>
         <Field label="DLUO (date)"><input type="date" value={f.dluo} onChange={set('dluo')} /></Field>
@@ -220,6 +240,8 @@ export default function ArticleEdit() {
 
       {!isNew && (
         <>
+          {a.is_kit && <KitCard a={a} stock={data.stock} onError={setError} reload={reload} />}
+          {data.stock.depots.length > 1 && <DepotCard a={a} stock={data.stock} onError={setError} reload={reload} />}
           <div className="card">
             <h3>Photos d'illustration</h3>
             <PhotoGrid photos={a.photos} onDelete={delPhoto} onCover={(p) => makeCover(p, a.photos)} />
@@ -316,6 +338,105 @@ export default function ArticleEdit() {
             )}
           </div>
         </>
+      )}
+      </fieldset>
+    </div>
+  )
+}
+
+// Kit : composants, montage et démontage
+function KitCard({ a, stock, onError, reload }) {
+  const [count, setCount] = useState(1)
+  const [depot, setDepot] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function run(fn, args) {
+    setBusy(true); onError(null)
+    const { error } = await supabase.rpc(fn, args)
+    setBusy(false)
+    if (error) onError(humanError(error)); else reload()
+  }
+  const addComp = (b) => supabase.from('kit_components').insert({ kit_id: a.id, article_id: b.id, qty: 1, return_mode: 'doit', position: a.components.length }).then(({ error }) => (error ? onError(humanError(error)) : reload()))
+  const upd = (c, patch) => supabase.from('kit_components').update(patch).eq('kit_id', c.kit_id).eq('article_id', c.article_id).then(({ error }) => (error ? onError(humanError(error)) : reload()))
+  const del = (c) => supabase.from('kit_components').delete().eq('kit_id', c.kit_id).eq('article_id', c.article_id).then(({ error }) => (error ? onError(humanError(error)) : reload()))
+  const possible = a.components.length ? Math.min(...a.components.map((c) => { const b = stock.byId[c.article_id]; return b ? Math.floor(b.total / c.qty) : 0 })) : 0
+  return (
+    <div className="card">
+      <h3>🧰 Composition du kit</h3>
+      <p className="muted small">Quantité de chaque article dans un kit, et ce qui doit revenir au retour (le contrôle du retour se fait article par article).</p>
+      {a.components.map((c) => {
+        const b = stock.byId[c.article_id]
+        if (!b) return null
+        return (
+          <div key={c.article_id} className="comp-row">
+            <span><strong>{articleName(b, 'fr')}</strong><br /><small className="muted">{b.reference} · {b.total} en stock</small></span>
+            <label className="small">× <input className="tiny-input" type="number" min="1" defaultValue={c.qty} onBlur={(e) => +e.target.value > 0 && +e.target.value !== c.qty && upd(c, { qty: +e.target.value })} /></label>
+            <select value={c.return_mode} onChange={(e) => upd(c, { return_mode: e.target.value })}>{Object.entries(RETURN_MODES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+            <button type="button" className="icon-btn" title="Retirer du kit" onClick={() => del(c)}>🗑</button>
+          </div>
+        )
+      })}
+      <ArticleSearch stock={stock} filter={(b) => b.id !== a.id && !b.is_kit && !b.individualized && !a.components.some((c) => c.article_id === b.id)} onPick={addComp} placeholder="Ajouter un article au kit…" />
+      {a.components.length > 0 && (
+        <div className="kit-build">
+          <p><b>{a.qty_good}</b> kit(s) monté(s) en stock · composants disponibles pour <b>{possible}</b> kit(s) de plus.</p>
+          <div className="actions left">
+            <label className="small">Nombre de kits <input className="tiny-input" type="number" min="1" value={count} onChange={(e) => setCount(Math.max(1, +e.target.value || 1))} /></label>
+            {stock.depots.length > 1 && <select value={depot} onChange={(e) => setDepot(e.target.value)}>{stock.depots.map((d) => <option key={d.id} value={d.is_default ? '' : d.id}>{d.name}</option>)}</select>}
+            <button type="button" className="btn primary" disabled={busy} onClick={() => confirmT('Monter {n} kit(s) ? Les composants seront retirés du stock.', { n: count }) && run('build_kits', { p_kit: a.id, p_count: count, p_depot: depot || null })}>🔧 Monter</button>
+            <button type="button" className="btn" disabled={busy || a.qty_good < 1} onClick={() => confirmT('Démonter {n} kit(s) ? Les composants reviennent en stock.', { n: count }) && run('dismantle_kits', { p_kit: a.id, p_count: count, p_depot: depot || null })}>Démonter</button>
+          </div>
+          <p className="muted small">Pour corriger le nombre de kits montés ou utilisés, modifie simplement les quantités de l'article ci-dessus.</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Répartition par dépôt et transferts
+function DepotCard({ a, stock, onError, reload }) {
+  const def = stock.depots.find((d) => d.is_default) || stock.depots[0]
+  const [from, setFrom] = useState(def.id)
+  const [to, setTo] = useState(stock.depots.find((d) => d.id !== def.id)?.id)
+  const [qty, setQty] = useState(1)
+  const [busy, setBusy] = useState(false)
+  async function transfer(units) {
+    setBusy(true); onError(null)
+    const { error } = await supabase.rpc('transfer_stock', { p_article: a.id, p_from: from, p_to: to, p_qty: units ? null : qty, p_units: units || null })
+    setBusy(false)
+    if (error) onError(humanError(error)); else reload()
+  }
+  async function moveUnit(u, dest) {
+    setBusy(true); onError(null)
+    const { error } = await supabase.rpc('transfer_stock', { p_article: a.id, p_from: u.depot_id || def.id, p_to: dest, p_qty: null, p_units: [u.id] })
+    setBusy(false)
+    if (error) onError(humanError(error)); else reload()
+  }
+  return (
+    <div className="card">
+      <h3>🏭 Dépôts</h3>
+      <div className="area-summary">
+        {stock.depots.map((d) => <div key={d.id} className="area-tile"><b>{a.depots[d.id] || 0}</b><small>{d.name}</small></div>)}
+      </div>
+      {a.individualized ? (
+        <>
+          <p className="muted small">Change le dépôt d'une référence pour la transférer (le transfert est noté dans l'historique).</p>
+          {a.units.filter((u) => u.in_stock).map((u) => (
+            <div key={u.id} className="admin-row">
+              <strong className="grow">{unitCode(a, u)}</strong>
+              <select value={u.depot_id || def.id} disabled={busy} onChange={(e) => moveUnit(u, e.target.value)}>{stock.depots.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select>
+            </div>
+          ))}
+        </>
+      ) : (
+        <div className="actions left">
+          <span>Transférer</span>
+          <input className="tiny-input" type="number" min="1" value={qty} onChange={(e) => setQty(Math.max(1, +e.target.value || 1))} />
+          <span>de</span>
+          <select value={from} onChange={(e) => setFrom(e.target.value)}>{stock.depots.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select>
+          <span>vers</span>
+          <select value={to} onChange={(e) => setTo(e.target.value)}>{stock.depots.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select>
+          <button type="button" className="btn primary" disabled={busy || from === to} onClick={() => transfer(null)}>⇄ Transférer</button>
+        </div>
       )}
     </div>
   )

@@ -17,7 +17,7 @@ export default function QuoteEdit() {
   const isNew = id === 'nouveau'
   const [params] = useSearchParams()
   const nav = useNavigate()
-  const { isStaff, profile } = useAuth()
+  const { canQuote: isStaff, profile } = useAuth()
   const { data, error: loadError, reload } = useAsync(async () => {
     const quote = isNew ? null : await q(supabase.from('quotes').select('*, quote_lines(*)').eq('id', id).single())
     const requestId = quote?.request_id || params.get('demande')

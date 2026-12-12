@@ -19,9 +19,10 @@ import InboundEdit from './pages/InboundEdit.jsx'
 import Quotes from './pages/Quotes.jsx'
 import QuoteEdit from './pages/QuoteEdit.jsx'
 import Missions from './pages/Missions.jsx'
+import Refacturation from './pages/Refacturation.jsx'
 
 export default function App() {
-  const { session, profile, recovery, isStaff, isAdmin, isRegisseur, readOnly } = useAuth()
+  const { session, profile, recovery, isStaff, isAdmin, isRegisseur, isClientCom, isChef, isOffice, isAnimateur, readOnly } = useAuth()
   if (session === undefined) return <div className="center-page"><div className="spinner" /></div>
   if (recovery && session) return <SetPassword />
   if (!session) return <Login />
@@ -41,10 +42,38 @@ export default function App() {
     </Layout>
   )
 
+  if (isAnimateur) return (
+    <Layout>
+      <Routes>
+        <Route path="/profil" element={<Profile />} />
+        <Route path="/notifications" element={<Notifications />} />
+        <Route path="*" element={<div className="page"><div className="card no-access"><h2>Bienvenue {profile.first_name}</h2><p>Ton accès Animateur (Keemia) est créé. Les fonctionnalités qui te sont destinées arrivent bientôt.</p></div></div>} />
+      </Routes>
+    </Layout>
+  )
+
+  if (isClientCom) return (
+    <Layout>
+      <Routes>
+        <Route path="/" element={<Navigate to="/animations" replace />} />
+        <Route path="/animations" element={<Catalogue animations />} />
+        <Route path="/demandes" element={<Requests />} />
+        <Route path="/demandes/nouvelle" element={<RequestEdit />} />
+        <Route path="/demandes/:id" element={<RequestDetail />} />
+        <Route path="/demandes/:id/modifier" element={<RequestEdit />} />
+        <Route path="/sites" element={<Sites />} />
+        <Route path="/profil" element={<Profile />} />
+        <Route path="/notifications" element={<Notifications />} />
+        <Route path="*" element={<Navigate to="/animations" replace />} />
+      </Routes>
+    </Layout>
+  )
+
   return (
     <Layout>
       <Routes>
         <Route path="/" element={<Navigate to={isStaff ? '/keemia' : '/superbock'} replace />} />
+        <Route path="/animations" element={<Catalogue animations />} />
         <Route path="/superbock" element={<Catalogue />} />
         <Route path="/demandes" element={<Requests />} />
         {!readOnly && <Route path="/demandes/nouvelle" element={<RequestEdit />} />}
@@ -58,8 +87,9 @@ export default function App() {
         <Route path="/planning" element={<Planning />} />
         <Route path="/profil" element={<Profile />} />
         <Route path="/notifications" element={<Notifications />} />
-        {isStaff && <Route path="/stock" element={<Stock />} />}
-        {isStaff && <Route path="/stock/:id" element={<ArticleEdit />} />}
+        {(isStaff || isChef) && <Route path="/stock" element={<Stock />} />}
+        {(isStaff || isChef) && <Route path="/stock/:id" element={<ArticleEdit />} />}
+        {isOffice && <Route path="/refacturation" element={<Refacturation />} />}
         {isStaff && <Route path="/keemia" element={<Keemia />} />}
         {isAdmin && <Route path="/admin" element={<Admin />} />}
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -9,7 +9,7 @@ export default async function handler(req, res) {
     const { data: caller } = await db.auth.getUser(token)
     if (!caller?.user) return res.status(401).json({ error: 'Non connecté' })
     const { data: me } = await db.from('profiles').select('role, active').eq('id', caller.user.id).single()
-    if (!['admin', 'logistique'].includes(me?.role) || !me.active) return res.status(403).json({ error: 'Réservé à la logistique' })
+    if (!['admin', 'logistique', 'chef_projet'].includes(me?.role) || !me.active) return res.status(403).json({ error: 'Réservé à la logistique' })
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {}
     const quote = await loadQuote(db, body.quote_id)
     if (quote.status !== 'a_valider_sb') return res.status(400).json({ error: "Ce devis n'est pas en attente de validation" })

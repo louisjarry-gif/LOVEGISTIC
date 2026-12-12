@@ -8,7 +8,7 @@ export const keyDate = (r) => (['livree', 'recuperee'].includes(r.status) || !r.
 
 const groupName = (r) => (r.request_groups?.name ? ` · 🎪 ${r.request_groups.name}` : '')
 
-export default function RequestCard({ r, sites, profiles, actions, compact }) {
+export default function RequestCard({ r, sites, profiles, actions, compact, transfer }) {
   const ds = sites?.[r.delivery_site_id]
   const ps = sites?.[r.pickup_site_id]
   const nb = r.request_lines?.reduce((s, l) => s + (l.qty_delivery || l.qty_pickup), 0)
@@ -22,7 +22,7 @@ export default function RequestCard({ r, sites, profiles, actions, compact }) {
           {r.kind === 'depot' ? <KeemiaIcon size={14} /> : r.kind === 'retrait' ? <KeemiaIcon size={14} /> : pickupSide ? <PickupIcon size={16} /> : <DeliveryIcon size={16} />}
           {' '}{fmtDateTime(keyDate(r))}{site && ` · ${site.name}`}
         </span>
-        <span className="rc-meta muted">{r.request_lines?.length || 0} réf. · {nb} pièces{r.modified_since_ack && <span className="tag-warn">Modifiée</span>}</span>
+        <span className="rc-meta muted">{r.request_lines?.length || 0} réf. · {nb} pièces{r.modified_since_ack && <span className="tag-warn">Modifiée</span>}{transfer && <span className="transfer-tag" title="Du matériel est dans un autre dépôt">⇄ Transfert</span>}</span>
       </Link>
     )
   }
@@ -31,11 +31,11 @@ export default function RequestCard({ r, sites, profiles, actions, compact }) {
       <Link to={`/demandes/${r.id}`} className="request-main">
         <div className="request-top">
           <strong>{r.title}</strong>
-          <StatusBadge status={r.status} kind={r.kind} />
+          <span>{transfer && <span className="transfer-tag" title="Du matériel est dans un autre dépôt">⇄ Transfert entre dépôts</span>} <StatusBadge status={r.status} kind={r.kind} /></span>
         </div>
         <div className="request-meta">
-          {r.kind === 'depot' && <span className="depot-tag"><KeemiaIcon size={15} /> Livraison au dépôt Keemia · arrivée prévue {fmtDateTime(r.delivery_at)}</span>}
-          {r.kind === 'retrait' && <span className="depot-tag"><KeemiaIcon size={15} /> Mise à disposition au dépôt · {fmtDateTime(r.delivery_at)}{r.has_pickup && <> · retour {fmtDateTime(r.pickup_at)}</>}</span>}
+          {r.kind === 'depot' && <span className="depot-tag"><KeemiaIcon size={15} /> Livraison au dépôt {r.depots?.name || 'Keemia'} · arrivée prévue {fmtDateTime(r.delivery_at)}</span>}
+          {r.kind === 'retrait' && <span className="depot-tag"><KeemiaIcon size={15} /> Mise à disposition au dépôt{r.depots?.name ? ` ${r.depots.name}` : ''} · {fmtDateTime(r.delivery_at)}{r.has_pickup && <> · retour {fmtDateTime(r.pickup_at)}</>}</span>}
           {r.kind === 'evenement' && r.has_delivery && <span><DeliveryIcon size={18} /> {fmtDateTime(r.delivery_at)}{ds && ` · ${ds.name}`}{r.delivery_installation && ' · installation'}</span>}
           {r.kind === 'evenement' && r.has_pickup && <span><PickupIcon size={18} /> {fmtDateTime(r.pickup_at)}{ps && ` · ${ps.name}`}{r.pickup_uninstallation && ' · désinstallation'}</span>}
           <span className="muted">{r.request_lines?.length || 0} réf. · {nb} pièces · par {personName(profiles?.[r.created_by])} · {r.kind === 'depot' ? '' : r.kind === 'retrait' ? 'retrait au dépôt' : r.period_mode === 'periode' ? 'événement périodique' : 'ponctuelle'}{groupName(r)}</span>

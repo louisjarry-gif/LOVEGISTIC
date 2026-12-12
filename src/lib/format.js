@@ -32,7 +32,7 @@ export const STATES = [
 ]
 export const stateLabel = (k) => STATES.find((s) => s.key === k)?.label || k
 
-export const ROLES = { admin: 'Administrateur', client: 'Client (SuperBock)', logistique: 'Logistique (Keemia)', regisseur: 'Régisseur (Keemia)', commercial: 'Commercial (Keemia)' }
+export const ROLES = { admin: 'Administrateur', client: 'Client Events (SuperBock)', client_com: 'Client commercial (SuperBock)', logistique: 'Logistique (Keemia)', chef_projet: 'Chef de Projet (Keemia)', regisseur: 'Régisseur (Keemia)', commercial: 'Commercial (Keemia)', animateur: 'Animateur (Keemia)' }
 
 export const QUOTE_CATS = { gestion: 'Gestion', transport: 'Transport', rh: 'RH', autre: 'Autre' }
 export const QUOTE_STATUS = {
@@ -106,3 +106,10 @@ export function setCategories(cats, subs = []) {
   for (const k of Object.keys(SUBCATS)) SUBCATS[k].sort()
 }
 export const catLabel = (c, lang = currentLang()) => CATEGORIES[c]?.[lang] || CATEGORIES[c]?.fr || c
+
+// Surfaces : 1 palette 80 × 120 cm = 0,96 m²
+export const PALLET_M2 = 0.96
+export const fmtM2 = (n) => (n == null ? '—' : `${(+n).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} m²`)
+export const fmtPallets = (m2) => `≈ ${(+m2 / PALLET_M2).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} palettes`
+export const RETURN_MODES = { doit: 'Doit revenir', facultatif: 'Retour facultatif', non: 'Ne revient pas' }
+export const depotName = (depots, id) => (depots || []).find((d) => d.id === id)?.name || (depots || []).find((d) => d.is_default)?.name || ''

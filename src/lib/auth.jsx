@@ -32,9 +32,16 @@ export function AuthProvider({ children }) {
     isAdmin: profile?.role === 'admin',
     isStaff: profile?.role === 'admin' || profile?.role === 'logistique',
     isClient: profile?.role === 'client',
+    isClientCom: profile?.role === 'client_com',
     isRegisseur: profile?.role === 'regisseur',
     isCommercial: profile?.role === 'commercial',
-    readOnly: profile?.role === 'commercial',
+    isChef: profile?.role === 'chef_projet',
+    isAnimateur: profile?.role === 'animateur',
+    // Devis : admin, logistique, chef de projet
+    canQuote: ['admin', 'logistique', 'chef_projet'].includes(profile?.role),
+    // Bureau Keemia : voit le Stock (lecture) et la Refacturation
+    isOffice: ['admin', 'logistique', 'commercial', 'chef_projet'].includes(profile?.role),
+    readOnly: profile?.role === 'commercial' || profile?.role === 'animateur',
     reloadProfile: () => loadProfile(session),
     signOut: () => supabase.auth.signOut(),
   }

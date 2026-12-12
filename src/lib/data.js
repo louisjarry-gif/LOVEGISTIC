@@ -4,16 +4,21 @@ import { setCategories } from './format'
 
 // Charge tout le stock : articles, quantités, unités, photos
 export async function loadStock() {
-  const [articles, stock, units, photos, links] = await Promise.all([
+  const [articles, stock, units, photos, links, , depots, depotStock, components] = await Promise.all([
     q(supabase.from('articles').select('*').eq('active', true).order('category').order('subcategory').order('name_fr')),
     q(supabase.from('article_stock').select('*')),
     q(supabase.from('article_units').select('*').eq('active', true).order('num')),
     q(supabase.from('photos').select('*').order('position')),
     supabase.from('article_links').select('*').then((r) => r.data || []),
     loadCategories(),
+    supabase.from('depots').select('*').eq('active', true).order('position').then((r) => r.data || []),
+    supabase.from('article_depot_stock').select('*').then((r) => r.data || []),
+    supabase.from('kit_components').select('*').order('position').then((r) => r.data || []),
   ])
   const byId = {}
-  for (const a of articles) byId[a.id] = { ...a, stock: { good: 0, medium: 0, bad: 0, hs: 0 }, units: [], photos: [], links: [] }
+  for (const a of articles) byId[a.id] = { ...a, stock: { good: 0, medium: 0, bad: 0, hs: 0 }, units: [], photos: [], links: [], depots: {}, components: [] }
+  for (const d of depotStock) if (byId[d.article_id]) byId[d.article_id].depots[d.depot_id] = (byId[d.article_id].depots[d.depot_id] || 0) + d.qty
+  for (const c of components) if (byId[c.kit_id]) byId[c.kit_id].components.push(c)
   for (const l of links) if (byId[l.article_id] && byId[l.linked_id]) byId[l.article_id].links.push(l)
   for (const s of stock) if (byId[s.article_id]) byId[s.article_id].stock = s
   for (const u of units) if (byId[u.article_id]) byId[u.article_id].units.push({ ...u, photos: [] })
@@ -26,8 +31,18 @@ export async function loadStock() {
   for (const a of Object.values(byId)) {
     a.total = a.stock.good + a.stock.medium + a.stock.bad
     a.alert = a.alert_threshold != null && a.total <= a.alert_threshold
+    a.area = articleArea(a, a.stock.good + a.stock.medium + a.stock.bad + a.stock.hs)
   }
-  return { list: Object.values(byId), byId, unitById }
+  return { list: Object.values(byId), byId, unitById, depots }
+}
+
+// m² occupés par n pièces (même règle que la base : règle « x articles = y m² », sinon L × l, sinon Ø²)
+export function articleArea(a, n) {
+  if (n <= 0) return 0
+  if (a.area_units > 0 && a.area_m2 != null) return Math.ceil(n / a.area_units) * +a.area_m2
+  if (a.length_cm > 0 && a.width_cm > 0) return n * a.length_cm * a.width_cm / 10000
+  if (a.diameter_cm > 0) return n * a.diameter_cm * a.diameter_cm / 10000
+  return null
 }
 
 // Catégories et sous-catégories (gérées dans l'Admin)
@@ -64,9 +79,17 @@ export async function loadProfiles() {
 }
 
 export async function loadRequests(statuses) {
-  let query = supabase.from('requests').select('*, request_lines(id, article_id, unit_id, qty_delivery, qty_pickup), request_groups(name), budgets(name)').order('delivery_at', { ascending: true, nullsFirst: false })
+  let query = supabase.from('requests').select('*, request_lines(id, article_id, unit_id, qty_delivery, qty_pickup), request_groups(name), budgets(name), depots(name)').order('delivery_at', { ascending: true, nullsFirst: false })
   if (statuses) query = query.in('status', statuses)
   return q(query)
+}
+
+// Demandes en cours qui puisent dans un autre dépôt que le leur (transfert à prévoir)
+export async function loadTransfers() {
+  const { data } = await supabase.rpc('requests_needing_transfer')
+  const by = {}
+  for (const x of data || []) (by[x.request_id] ||= []).push(x)
+  return by
 }
 
 export function photoUrl(p) {
