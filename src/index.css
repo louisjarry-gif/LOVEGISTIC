@@ -556,3 +556,9 @@ body::before {
 .depot-card select { width: auto; }
 .kit-comp { border-top: 1px dashed var(--line); padding: .4rem 0; }
 .kit-comp.diff { background: #fff7ed; }
+/* Lisibilité sur le fond photo */
+.table-wrap { background: #fff; border-radius: var(--radius); box-shadow: var(--shadow); }
+.toolbar .check { background: rgba(255,255,255,.85); border-radius: 8px; padding: .3rem .55rem; }
+.tabs-inline { background: rgba(255,255,255,.7); border-radius: 10px; }
+.page-head h1, .page > h1 { text-shadow: 0 1px 0 rgba(255,255,255,.6); }
+.card .table-wrap { box-shadow: none; }

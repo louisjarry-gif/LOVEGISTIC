@@ -38,11 +38,12 @@ export async function loadStock() {
 
 // m² occupés par n pièces (même règle que la base : règle « x articles = y m² », sinon L × l, sinon Ø²)
 export function articleArea(a, n) {
+  const known = (a.area_units > 0 && a.area_m2 != null) || (a.length_cm > 0 && a.width_cm > 0) || a.diameter_cm > 0
+  if (!known) return null
   if (n <= 0) return 0
   if (a.area_units > 0 && a.area_m2 != null) return Math.ceil(n / a.area_units) * +a.area_m2
   if (a.length_cm > 0 && a.width_cm > 0) return n * a.length_cm * a.width_cm / 10000
-  if (a.diameter_cm > 0) return n * a.diameter_cm * a.diameter_cm / 10000
-  return null
+  return n * a.diameter_cm * a.diameter_cm / 10000
 }
 
 // Catégories et sous-catégories (gérées dans l'Admin)
