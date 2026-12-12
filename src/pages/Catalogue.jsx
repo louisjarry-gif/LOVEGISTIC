@@ -178,7 +178,7 @@ function LastUse({ a }) {
     let alive = true
     supabase.from('requests').select('title, delivery_at, request_lines!inner(article_id)')
       .eq('request_lines.article_id', a.id).in('status', ['preparee', 'en_livraison', 'livree', 'recuperee', 'terminee'])
-      .neq('kind', 'depot').order('delivery_at', { ascending: false, nullsFirst: false }).limit(1)
+      .neq('kind', 'depot').lte('delivery_at', new Date().toISOString()).order('delivery_at', { ascending: false, nullsFirst: false }).limit(1)
       .then(({ data }) => alive && setLast(data?.[0] || null))
     return () => { alive = false }
   }, [a.id])
