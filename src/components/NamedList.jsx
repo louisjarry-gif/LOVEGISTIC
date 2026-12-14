@@ -52,7 +52,7 @@ export function NamedSelect({ kind, items, value, onChange, onCreated, canCreate
 }
 
 // Fenêtre de gestion : renommer, supprimer, ajouter
-export function NamedListManager({ kind, items, onChanged, onClose, extra }) {
+export function NamedListManager({ kind, items, onChanged, onClose, extra, detail }) {
   const cfg = LISTS[kind]
   const [err, setErr] = useState(null)
   const [draft, setDraft] = useState('')
@@ -65,6 +65,7 @@ export function NamedListManager({ kind, items, onChanged, onClose, extra }) {
           <input defaultValue={x.name} data-no-translate onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== x.name) run(supabase.from(cfg.table).update({ name: v }).eq('id', x.id)); else e.target.value = x.name }} />
           {extra?.(x)}
           <button type="button" className="row-del" title="Supprimer" onClick={() => confirmT('Supprimer « {name} » ?', { name: x.name }) && run(supabase.rpc(cfg.del, { p_id: x.id }))}>✕</button>
+          {detail && <div className="named-detail">{detail(x, run)}</div>}
         </div>
       ))}
       <form className="admin-row" onSubmit={(e) => { e.preventDefault(); if (!draft.trim()) return; run(supabase.from(cfg.table).insert({ name: draft.trim() })); setDraft('') }}>

@@ -43,14 +43,21 @@ function Arrow({ size, color, left }) {
   )
 }
 
-// Livraison : camion vers la droite, flèche verte devant lui
+// Livraison / récupération : camion Keemia (caisse bleue, logo K) et grosse flèche verte / rouge
 export function DeliveryIcon({ size = 22 }) {
-  return <span className="dir-icon" title="Livraison"><TruckIcon size={size} /><Arrow size={size * 0.8} color="#16a34a" /></span>
+  const h = Math.round(size * 1.35)
+  return <img className="dir-img" src="/icones/livraison.svg" width={h * 2} height={h} alt="" title="Livraison" />
 }
-
-// Récupération : camion vers la gauche, flèche rouge derrière lui
 export function PickupIcon({ size = 22 }) {
-  return <span className="dir-icon" title="Récupération"><TruckIcon size={size} flip /><Arrow size={size * 0.8} color="#dc2626" left /></span>
+  const h = Math.round(size * 1.35)
+  return <img className="dir-img" src="/icones/recuperation.svg" width={h * 2} height={h} alt="" title="Récupération" />
+}
+// Entrepôt Keemia (mise à disposition au dépôt) et bourse des devis
+export function WarehouseIcon({ size = 22 }) {
+  return <img className="dir-img" src="/icones/stock.svg" width={size} height={size} alt="" />
+}
+export function DevisIcon({ size = 22 }) {
+  return <img className="dir-img" src="/icones/devis.svg" width={size} height={size} alt="" />
 }
 
 // Les 3 étapes : demande → préparation → livraison

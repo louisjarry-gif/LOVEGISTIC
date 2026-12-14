@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<ellipse cx="32" cy="60" rx="20" ry="2.6" fill="#0000001f"/>
+<path d="M24 19 C12 27 6 38 8 48 C10 57 20 60 32 60 C44 60 54 57 56 48 C58 38 52 27 40 19 Z" fill="#d6a96a" stroke="#8a5a24" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M24 19 L19 8 C23 10 26 6 29 9 C31 5 34 5 35.5 9 C38 6 42 9 45 7 L40 19 Z" fill="#d6a96a" stroke="#8a5a24" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M14 40 C14 32 18 27 23 24" fill="none" stroke="#ffffff55" stroke-width="3" stroke-linecap="round"/>
+<path d="M22 19.5 Q32 23 42 19.5" fill="none" stroke="#7c4a1a" stroke-width="4" stroke-linecap="round"/>
+<path d="M41 19 q6 1 7 6" fill="none" stroke="#7c4a1a" stroke-width="2.4" stroke-linecap="round"/>
+<text x="32" y="50" text-anchor="middle" font-family="Arial Black, Arial, sans-serif" font-weight="900" font-size="24" fill="#15803d">€</text>
+</svg>

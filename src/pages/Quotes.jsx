@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase, q } from '../lib/supabase'
 import { useAsync } from '../lib/useAsync'
+import { DevisIcon } from '../components/Icons.jsx'
 import { useAuth } from '../lib/auth.jsx'
 import { QUOTE_STATUS, fmtEur, fmtDateTime } from '../lib/format'
 import { Loading, ErrorBox, Empty } from '../components/ui.jsx'
@@ -44,7 +45,7 @@ export default function Quotes() {
   return (
     <div className="page">
       <div className="page-head">
-        <h1>💶 Devis</h1>
+        <h1><DevisIcon size={30} /> Devis</h1>
         {['client', 'chef_projet', 'admin'].includes(profile.role) && <button className="btn small ghost" onClick={() => setManaging(true)}>Gérer les budgets</button>}
       </div>
       <p className="muted small">Total des devis validés par budget (clique pour filtrer) :</p>
@@ -55,7 +56,8 @@ export default function Quotes() {
         ))}
         {totals.none > 0 && <button className={'budget-chip' + (budget === 'none' ? ' active' : '')} onClick={() => setBudget(budget === 'none' ? '' : 'none')}>Sans budget<b>{fmtEur(totals.none)}</b><small>HT validé</small></button>}
       </div>
-      {managing && <NamedListManager kind="budgets" items={budgets} onChanged={reloadBudgets} onClose={() => setManaging(false)} extra={(b) => <span className="muted small nowrap">{fmtEur(totals[b.id] || 0)}</span>} />}
+      {managing && <NamedListManager kind="budgets" items={budgets} onChanged={reloadBudgets} onClose={() => setManaging(false)} extra={(b) => <span className="muted small nowrap">{fmtEur(totals[b.id] || 0)}</span>}
+        detail={(b, run) => <BudgetValidators b={b} run={run} />} />}
       <div className="tabs-inline">
         {tabs.map(([k, l]) => <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l} <small>{groups[k].length}</small></button>)}
       </div>
@@ -78,5 +80,21 @@ export default function Quotes() {
         </div>
       )}
     </div>
+  )
+}
+
+// Emails des valideurs Super Bock propres à chaque budget
+function BudgetValidators({ b, run }) {
+  const [v, setV] = useState((b.validators || []).join(', '))
+  const save = () => {
+    const list = v.split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean)
+    const bad = list.filter((x) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x))
+    if (bad.length) { alert(`Email invalide : ${bad.join(', ')}`); return }
+    if (list.join(',') !== (b.validators || []).join(',')) run(supabase.from('budgets').update({ validators: list }).eq('id', b.id))
+  }
+  return (
+    <label className="small validators-field">✉️ Valideurs des devis de ce budget
+      <input value={v} onChange={(e) => setV(e.target.value)} onBlur={save} placeholder="prenom.nom@superbock.pt, autre@superbock.pt" />
+    </label>
   )
 }

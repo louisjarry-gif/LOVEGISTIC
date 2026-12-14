@@ -118,8 +118,8 @@ export default function Admin() {
       <Rates list={data.rates} op={tableOp} />
 
       <div className="card">
-        <h3>✉️ Validation des devis</h3>
-        <p className="muted small">Emails des personnes Super Bock qui reçoivent les devis à valider (une par ligne). Chacune reçoit un lien personnel à usage unique ; une seule validation suffit. Relance automatique après 48 h sans réponse.</p>
+        <h3>✉️ Validation des devis (par défaut)</h3>
+        <p className="muted small">Les valideurs se choisissent maintenant budget par budget (Devis → Gérer les budgets). Cette liste ne sert que pour les devis dont le budget n'a aucun valideur. Emails des personnes Super Bock qui reçoivent les devis à valider (une par ligne). Chacune reçoit un lien personnel à usage unique ; une seule validation suffit. Relance automatique après 48 h sans réponse.</p>
         <textarea rows={3} value={vals ?? data.validators.join('\n')} onChange={(e) => setVals(e.target.value)} placeholder="prenom.nom@superbock.pt" />
         <div className="actions"><button className="btn" onClick={saveValidators}>Enregistrer</button></div>
       </div>

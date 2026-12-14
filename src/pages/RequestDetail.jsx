@@ -7,7 +7,7 @@ import { useAuth } from '../lib/auth.jsx'
 import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel, STATUS, RETURN_MODES } from '../lib/format'
 import { Loading, ErrorBox, StatusBadge, Thumb, Modal, StateDot } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
-import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon, KeemiaIcon, KitIcon } from '../components/Icons.jsx'
+import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon, KeemiaIcon, KitIcon, DevisIcon, WarehouseIcon } from '../components/Icons.jsx'
 import { ArticleDocs } from '../components/ui.jsx'
 import { StartDeliveryModal, ValidateDeliveryModal, AddPhotosButton, AssignmentCard, DeliveryProof, ReceptionModal } from '../components/Delivery.jsx'
 import { QUOTE_STATUS, fmtEur } from '../lib/format'
@@ -210,7 +210,7 @@ export default function RequestDetail() {
       )}
       {isRetrait && (
         <div className="card">
-          <h3><KeemiaIcon /> Mise à disposition au dépôt Keemia</h3>
+          <h3><WarehouseIcon size={26} /> Mise à disposition au dépôt Keemia</h3>
           <p>Récupération au dépôt : <strong>{fmtDateTime(r.delivery_at)}</strong></p>
           {r.has_pickup ? <p>Retour au dépôt : <strong>{fmtDateTime(r.pickup_at)}</strong> (contrôle au retour)</p> : <p className="muted">Pas de retour prévu.</p>}
           {r.delivery_comment && <p className="note">💬 {r.delivery_comment}</p>}
@@ -274,7 +274,7 @@ export default function RequestDetail() {
                   <td><Thumb photos={u?.photos?.length ? u.photos : a.photos} size={40} /></td>
                   <td>{a.pending && isStaff && <Link className="btn small warn float-right" to={`/stock/${a.id}`}>À valider</Link>}<strong>{articleName(a)}</strong><div className="muted small">{u ? unitCode(a, u) : a.individualized && !isDepot ? <>{a.reference} · <em>au choix de la logistique</em></> : a.reference}</div>{a.pending && <div><span className="tag-warn">Nouvel article à valider</span></div>}{l.comment && <div className="small">💬 {l.comment}</div>}</td>
                   {isStaff && multiDepot && !isDepot && <td className="small">{u ? (stock.depots.find((d) => d.id === u.depot_id) || defDepot)?.name : depotSplit(a)}</td>}
-                  {r.has_delivery && <td className="num">{l.qty_delivery}</td>}
+                  {r.has_delivery && <td className="num">{l.qty_delivery}{l.qty_requested != null && l.qty_requested !== l.qty_delivery && <div className="muted small nowrap" title="Quantité ajustée par la logistique à la préparation">demandé : {l.qty_requested}</div>}</td>}
                   {r.has_pickup && <td className="num">{l.qty_pickup}</td>}
                   <td className="small"><LineDetail l={l} a={a} stock={stock} /></td>
                 </tr>
@@ -309,7 +309,7 @@ export default function RequestDetail() {
 
       {!isRegisseur && !isDepot && (canQuote || quotes.length > 0) && (
         <div className="card no-print">
-          <h3>💶 Devis</h3>
+          <h3><DevisIcon size={24} /> Devis</h3>
           {quotes.length === 0 && <p className="muted small">Aucun devis pour cette demande.</p>}
           <div className="list">
             {quotes.map((qq) => (
@@ -437,15 +437,15 @@ function PrepareModal({ r, stock, onClose, onDone }) {
 
   return (
     <Modal title="Valider la préparation" onClose={onClose} wide>
-      <p className="muted">Indique ce qui part réellement. Le stock sera déduit à la validation.</p>
+      <p className="muted">Indique ce qui part réellement, même si c'est plus ou moins que la quantité demandée. Le stock sera déduit à la validation et la demande gardera la quantité demandée à côté de la quantité préparée.</p>
       <ErrorBox error={error} />
       {lines.map((l) => {
         const a = stock.byId[l.article_id]
         const al = alloc[l.id]
         const total = a.individualized ? al.units.length : (+al.bon || 0) + (+al.moyen || 0) + (+al.mauvais || 0)
         return (
-          <div key={l.id} className={'prep-line' + (total !== l.qty_delivery ? ' conflict' : '')}>
-            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · demandé : {l.qty_delivery} · sélectionné : {total}{stock.depots.length > 1 && <> · 🏭 {stock.depots.map((d) => (a.depots?.[d.id] ? `${d.name} ${a.depots[d.id]}` : null)).filter(Boolean).join(' · ')}</>}</div>{a.pending && <div className="warn-box small">Nouvel article proposé par le client : valide-le et indique le stock avant de préparer.</div>}</div>{a.pending && <Link className="btn small warn" to={`/stock/${a.id}`}>À valider</Link>}</div>
+          <div key={l.id} className={'prep-line' + (total !== l.qty_delivery ? ' adjusted' : '')}>
+            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · demandé : <b>{l.qty_delivery}</b> · préparé : <b>{total}</b>{total !== l.qty_delivery && <span className="tag-warn">{total > l.qty_delivery ? `+${total - l.qty_delivery}` : total - l.qty_delivery} par rapport à la demande</span>}{stock.depots.length > 1 && <> · 🏭 {stock.depots.map((d) => (a.depots?.[d.id] ? `${d.name} ${a.depots[d.id]}` : null)).filter(Boolean).join(' · ')}</>}</div>{a.pending && <div className="warn-box small">Nouvel article proposé par le client : valide-le et indique le stock avant de préparer.</div>}</div>{a.pending && <Link className="btn small warn" to={`/stock/${a.id}`}>À valider</Link>}</div>
             {a.individualized ? (
               <div className="unit-pick">
                 {a.units.filter((u) => (u.in_stock && u.state !== 'hs') || al.units.includes(u.id)).map((u) => (
@@ -459,7 +459,7 @@ function PrepareModal({ r, stock, onClose, onDone }) {
               <div className="state-inputs">
                 {[['bon', 'good'], ['moyen', 'medium'], ['mauvais', 'bad']].map(([k, sk]) => (
                   <label key={k}>{stateLabel(k)} <small className="muted">(stock {a.stock[sk]})</small>
-                    <input type="number" min="0" max={a.stock[sk]} value={al[k]} onChange={(e) => setAlloc({ ...alloc, [l.id]: { ...al, [k]: e.target.value } })} />
+                    <input type="number" min="0" value={al[k]} onChange={(e) => setAlloc({ ...alloc, [l.id]: { ...al, [k]: e.target.value } })} />
                   </label>
                 ))}
               </div>

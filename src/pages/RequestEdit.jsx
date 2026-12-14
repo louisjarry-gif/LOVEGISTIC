@@ -1,4 +1,4 @@
-import { DeliveryIcon, PickupIcon, KeemiaIcon } from '../components/Icons.jsx'
+import { DeliveryIcon, PickupIcon, KeemiaIcon, WarehouseIcon } from '../components/Icons.jsx'
 import { NamedSelect, useNamedList } from '../components/NamedList.jsx'
 import { uploadFile } from '../lib/upload'
 import { useEffect, useMemo, useState, useCallback } from 'react'
@@ -256,14 +256,14 @@ export default function RequestEdit() {
         <div className="toggle-row">
           <label className="check"><input type="checkbox" checked={!isRetrait && h.has_delivery} onChange={(e) => toggle('has_delivery', e.target.checked)} /> <DeliveryIcon /> Livraison</label>
           <label className="check"><input type="checkbox" checked={!isRetrait && h.has_pickup} onChange={(e) => toggle('has_pickup', e.target.checked)} /> <PickupIcon /> Récupération</label>
-          <label className="check"><input type="checkbox" checked={isRetrait} onChange={(e) => toggle('retrait', e.target.checked)} /> <KeemiaIcon /> Mise à disposition au dépôt</label>
+          <label className="check"><input type="checkbox" checked={isRetrait} onChange={(e) => toggle('retrait', e.target.checked)} /> <WarehouseIcon size={26} /> Mise à disposition au dépôt</label>
         </div>
         <p className="muted small">{isRetrait ? 'Le matériel est préparé au dépôt Keemia et récupéré sur place.' : h.has_delivery && h.has_pickup ? 'Le matériel est réservé entre la livraison et la récupération.' : 'Simple sortie ou entrée de stock, sans date de fin.'}</p>
       </div>
 
       {isRetrait && (
         <div className="card">
-          <h3><KeemiaIcon /> Mise à disposition au dépôt Keemia</h3>
+          <h3><WarehouseIcon size={26} /> Mise à disposition au dépôt Keemia</h3>
           {isStaff && stock?.depots.length > 1 && (
             <Field label="Dépôt" required>
               <select value={h.depot_id || stock.depots.find((d) => d.is_default)?.id || ''} onChange={(e) => set('depot_id', stock.depots.find((d) => d.id === e.target.value)?.is_default ? null : e.target.value)}>

@@ -768,7 +768,18 @@ export const DICT = {
     "↺ Utilisé avant :": "↺ Used before:",
     "du": "from",
     "au": "to",
-    ", retour prévu avant ta livraison)": ", back before your delivery)"
+    ", retour prévu avant ta livraison)": ", back before your delivery)",
+    "Choisis les articles du kit, leur quantité et ce qui doit revenir au retour. Tout est enregistré avec le kit.": "Pick the kit items, their quantity and what must come back. Everything is saved with the kit.",
+    "dispo": "available",
+    "bon": "good",
+    "moyen": "fair",
+    "mauvais": "bad",
+    "demandé :": "requested:",
+    "préparé :": "prepared:",
+    "par rapport à la demande": "compared to the request",
+    "Indique ce qui part réellement, même si c'est plus ou moins que la quantité demandée. Le stock sera déduit à la validation et la demande gardera la quantité demandée à côté de la quantité préparée.": "Enter what actually leaves, even if it is more or less than requested. Stock is deducted on validation and the request keeps the requested quantity next to the prepared one.",
+    "✉️ Valideurs des devis de ce budget": "✉️ Quote approvers for this budget",
+    "✉️ Validation des devis (par défaut)": "✉️ Quote approval (default)"
   },
   pt: {
     "Ton compte est désactivé. Contacte l'administrateur.": "A tua conta está desativada. Contacta o administrador.",
@@ -1538,7 +1549,18 @@ export const DICT = {
     "↺ Utilisé avant :": "↺ Usado antes:",
     "du": "de",
     "au": "a",
-    ", retour prévu avant ta livraison)": ", regresso previsto antes da tua entrega)"
+    ", retour prévu avant ta livraison)": ", regresso previsto antes da tua entrega)",
+    "Choisis les articles du kit, leur quantité et ce qui doit revenir au retour. Tout est enregistré avec le kit.": "Escolhe os artigos do kit, a quantidade e o que deve regressar. Tudo é guardado com o kit.",
+    "dispo": "disp.",
+    "bon": "bom",
+    "moyen": "médio",
+    "mauvais": "mau",
+    "demandé :": "pedido:",
+    "préparé :": "preparado:",
+    "par rapport à la demande": "face ao pedido",
+    "Indique ce qui part réellement, même si c'est plus ou moins que la quantité demandée. Le stock sera déduit à la validation et la demande gardera la quantité demandée à côté de la quantité préparée.": "Indica o que sai realmente, mesmo que seja mais ou menos do que o pedido. O stock é deduzido na validação e o pedido mantém a quantidade pedida ao lado da preparada.",
+    "✉️ Valideurs des devis de ce budget": "✉️ Validadores dos orçamentos deste orçamento",
+    "✉️ Validation des devis (par défaut)": "✉️ Validação dos orçamentos (por defeito)"
   },
 }
 

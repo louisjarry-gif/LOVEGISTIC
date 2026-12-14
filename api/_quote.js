@@ -31,15 +31,20 @@ export async function sendMail({ to, subject, html }) {
 }
 
 export async function loadQuote(db, quoteId) {
-  const { data: quote, error } = await db.from('quotes').select('*, quote_lines(*), requests(id, title, delivery_at, kind, budget_id, budgets(name))').eq('id', quoteId).single()
+  const { data: quote, error } = await db.from('quotes').select('*, quote_lines(*), requests(id, title, delivery_at, kind, budget_id, budgets(name, validators))').eq('id', quoteId).single()
   if (error) throw new Error('Devis introuvable')
   quote.quote_lines.sort((a, b) => a.position - b.position)
   return quote
 }
 
-export async function validators(db) {
-  const { data } = await db.from('settings').select('value').eq('key', 'quote_validators').maybeSingle()
-  return (Array.isArray(data?.value) ? data.value : []).map((e) => String(e).trim().toLowerCase()).filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))
+// Valideurs du budget de la demande ; à défaut, la liste par défaut (Admin)
+export async function validators(db, budgetList) {
+  let list = Array.isArray(budgetList) ? budgetList : []
+  if (!list.length) {
+    const { data } = await db.from('settings').select('value').eq('key', 'quote_validators').maybeSingle()
+    list = Array.isArray(data?.value) ? data.value : []
+  }
+  return list.map((e) => String(e).trim().toLowerCase()).filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))
 }
 
 export function linesTable(quote) {
@@ -69,8 +74,8 @@ export const shell = (inner) => `<div style="font-family:Arial,Helvetica,sans-se
 
 // Crée un lien à usage unique par valideur et envoie l'email
 export async function mailQuote(db, quote, { reminder = false } = {}) {
-  const emails = await validators(db)
-  if (!emails.length) throw new Error("Aucun email de validation des devis n'est renseigné (Admin > Validation des devis)")
+  const emails = await validators(db, quote.requests?.budgets?.validators)
+  if (!emails.length) throw new Error("Aucun valideur pour ce devis : renseigne les emails dans Devis > Gérer les budgets")
   const r = quote.requests
   for (const email of emails) {
     const token = randomBytes(24).toString('hex')

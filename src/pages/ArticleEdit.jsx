@@ -24,6 +24,7 @@ export default function ArticleEdit() {
   const { isStaff } = useAuth()
   const ro = !isStaff
   const [adjDepot, setAdjDepot] = useState('')
+  const [newComps, setNewComps] = useState([]) // composants choisis à la création d'un kit
   const { data, error: loadError, loading, reload } = useAsync(async () => {
     const stock = await loadStock()
     if (isNew) return { stock, a: null, movements: [], profiles: await loadProfiles() }
@@ -67,6 +68,9 @@ export default function ArticleEdit() {
       if (!a?.individualized) Object.assign(payload, { qty_good: +f.qty_good || 0, qty_medium: +f.qty_medium || 0, qty_bad: +f.qty_bad || 0, qty_hs: +f.qty_hs || 0 })
       if (isNew) {
         const created = await q(supabase.from('articles').insert(payload).select().single())
+        if (payload.is_kit && newComps.length) {
+          await q(supabase.from('kit_components').insert(newComps.map((c, i) => ({ kit_id: created.id, article_id: c.id, qty: Math.max(1, +c.qty || 1), return_mode: c.return_mode, position: i }))))
+        }
         await supabase.rpc('log_adjustment', { p_article: created.id, p_before: {}, p_after: { bon: payload.qty_good, moyen: payload.qty_medium, mauvais: payload.qty_bad, hs: payload.qty_hs }, p_note: 'Création de l\'article', p_depot: adjDepot || null })
         nav(`/stock/${created.id}`, { replace: true })
         return
@@ -238,7 +242,21 @@ export default function ArticleEdit() {
             <datalist id="kit-types">{[...new Set(data.stock.list.map((x) => x.kit_type).filter(Boolean))].sort().map((t) => <option key={t} value={t} />)}</datalist>
           </Field>
         )}
-        {isNew && f.is_kit && <div className="info-box">Enregistre le kit : tu pourras ensuite choisir les articles qui le composent, juste en dessous du formulaire.</div>}
+        {isNew && f.is_kit && (
+          <div className="kit-new">
+            <h3><KitIcon /> Composition du kit</h3>
+            <p className="muted small">Choisis les articles du kit, leur quantité et ce qui doit revenir au retour. Tout est enregistré avec le kit.</p>
+            {newComps.map((c, i) => (
+              <div key={c.id} className="comp-row">
+                <span><strong>{articleName(c, 'fr')}</strong><br /><small className="muted">{c.reference} · {c.total} en stock</small></span>
+                <label className="small">× <input className="tiny-input" type="number" min="1" value={c.qty} onChange={(e) => setNewComps(newComps.map((x, k) => (k === i ? { ...x, qty: e.target.value } : x)))} /></label>
+                <select value={c.return_mode} onChange={(e) => setNewComps(newComps.map((x, k) => (k === i ? { ...x, return_mode: e.target.value } : x)))}>{Object.entries(RETURN_MODES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+                <button type="button" className="icon-btn" title="Retirer du kit" onClick={() => setNewComps(newComps.filter((_, k) => k !== i))}>🗑</button>
+              </div>
+            ))}
+            <ArticleSearch stock={data.stock} filter={(b) => !b.is_kit && !b.individualized && !newComps.some((c) => c.id === b.id)} onPick={(b) => setNewComps([...newComps, { ...b, qty: 1, return_mode: 'doit' }])} placeholder="Ajouter un article au kit…" />
+          </div>
+        )}
         <Field label="Conditionnement / état / DLUO"><input value={f.conditioning} onChange={set('conditioning')} /></Field>
         <Field label="DLUO (date)"><input type="date" value={f.dluo} onChange={set('dluo')} /></Field>
         <Field label="Commentaire (visible par le client)"><textarea rows={2} value={f.comment} onChange={set('comment')} /></Field>

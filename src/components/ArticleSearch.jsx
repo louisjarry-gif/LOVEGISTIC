@@ -16,7 +16,7 @@ export default function ArticleSearch({ stock, onPick, filter, placeholder = 'Aj
   }, [s, stock, filter])
   return (
     <div className="article-search">
-      <input type="search" value={s} onChange={(e) => setS(e.target.value)} placeholder={placeholder} />
+      <input type="search" value={s} onChange={(e) => setS(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }} placeholder={placeholder} />
       {results.length > 0 && (
         <div className="dropdown">
           {results.map((a) => (

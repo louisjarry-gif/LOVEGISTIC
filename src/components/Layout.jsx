@@ -35,7 +35,7 @@ export default function Layout({ children }) {
     { to: '/superbock', label: 'Superstock', icon: <img className="nav-img" src="/icones/superstock.svg" alt="" /> },
     { to: '/animations', label: 'Animations', icon: <img className="nav-img" src="/icones/animations.svg" alt="" /> },
     { to: '/demandes', label: 'Demandes', icon: '📋' },
-    { to: '/devis', label: 'Devis', icon: '💶' },
+    { to: '/devis', label: 'Devis', icon: <img className="nav-img" src="/icones/devis.svg" alt="" /> },
     !readOnly && { to: '/sites', label: 'Sites', icon: '📍' },
     (isStaff || isChef) && { to: '/stock', label: 'Stock', icon: <img className="nav-img" src="/icones/stock.svg" alt="" /> },
     { to: '/planning', label: 'Planning', icon: '📅' },

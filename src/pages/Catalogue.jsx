@@ -68,14 +68,14 @@ export default function Catalogue({ animations }) {
 
       <div className="toolbar sticky">
         <input className="search" type="search" placeholder={t.search} value={search} onChange={(e) => setSearch(e.target.value)} />
-        <div className="chips-row">
-          <div className="chips">
+        <div className="chips">
             <button className={cat === null ? 'chip active' : 'chip'} onClick={() => setCat(null)}>{t.all}</button>
             {categories.filter((c) => !animations || c !== '' || categories.length > 1).map((c) => <button key={c || '-'} className={cat === c ? 'chip active' : 'chip'} onClick={() => setCat(c)}>{groupLabel(c)}</button>)}
           </div>
+        <div className="chips-row">
+          <label className="check small"><input type="checkbox" checked={showEmpty} onChange={(e) => setShowEmpty(e.target.checked)} /> {t.empty}</label>
           {area && !isClientCom && <p className="toolbar-area">📐 Surface occupée au dépôt : <b>{fmtM2(area.m2)}</b> · {fmtPallets(area.m2)}</p>}
         </div>
-        <label className="check small"><input type="checkbox" checked={showEmpty} onChange={(e) => setShowEmpty(e.target.checked)} /> {t.empty}</label>
       </div>
 
       <ErrorBox error={error} />
