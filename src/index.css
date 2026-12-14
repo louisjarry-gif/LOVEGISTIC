@@ -512,10 +512,10 @@ h1, h2, h2.cat-title { font-family: 'Oswald', 'Arial Narrow', sans-serif; font-w
 /* Fond d'écran : photo du bar Super Bock sous un voile crème (niveau B, 62 %) */
 body::before {
   content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none;
-  background: linear-gradient(rgba(248,243,236,.62), rgba(248,243,236,.62)), url('/fond-ecran-ordinateur.jpg') center top / cover no-repeat;
+  background: linear-gradient(rgba(248,243,236,.45), rgba(248,243,236,.45)), url('/fond-bois.jpg') left top / 800px auto repeat;
 }
 @media (max-width: 760px) {
-  body::before { background: linear-gradient(rgba(248,243,236,.62), rgba(248,243,236,.62)), url('/fond-ecran-mobile.jpg') center top / cover no-repeat; }
+  body::before { background: linear-gradient(rgba(248,243,236,.45), rgba(248,243,236,.45)), url('/fond-bois.jpg') left top / 480px auto repeat; }
 }
 .toolbar.sticky { background: rgba(248,243,236,.55); }
 .sticky-actions { background: rgba(248,243,236,.6); }
@@ -566,3 +566,38 @@ body::before {
 .chips-row .chips { flex: 1 1 auto; min-width: 0; }
 .toolbar-area { margin: 0; flex: none; font-size: .85rem; color: var(--ink); background: rgba(255,255,255,.92); border-radius: 999px; padding: .3rem .8rem; white-space: nowrap; }
 @media (max-width: 760px) { .chips-row { flex-wrap: wrap; } }
+
+/* Icônes de navigation (version 2 : entrepôts et bière) */
+.nav-img { width: 26px; height: 26px; display: block; margin: 0 auto; }
+.bottom-nav a > span { height: 26px; display: flex; align-items: center; justify-content: center; }
+.req-steps small { text-align: center; line-height: 1.15; padding: 0 2px; }
+.kit-btn { background: #fff7ed; color: #c2410c; border: 1px solid #fdba74; margin-right: .5rem; }
+.used-before { color: #0e7490; background: #ecfeff; border-radius: 6px; padding: 2px 6px; margin-top: 3px; display: inline-block; }
+
+/* Planning du matériel (frise par article) */
+.page.wide { max-width: 1500px; }
+.mp-cats { overflow-x: auto; }
+.mp-cats button { white-space: nowrap; }
+.mp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: .7rem; }
+.mp-bar .btn-group { display: inline-flex; gap: 2px; }
+.mp-title { font-family: 'Oswald', sans-serif; font-size: 1.15rem; text-transform: capitalize; flex: 1; }
+.mp-scroll { padding: 0; overflow-x: auto; }
+.mp-grid { min-width: 820px; }
+.mp-head, .mp-row, .mp-group-head { display: flex; }
+.mp-left { width: 210px; flex: none; padding: .35rem .6rem; border-right: 1px solid var(--line); display: flex; flex-direction: column; justify-content: center; font-size: .85rem; overflow: hidden; }
+.mp-left small { font-size: .68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp-time { position: relative; flex: 1; min-width: 0; }
+.mp-head { position: sticky; top: 0; z-index: 3; background: #fff; border-bottom: 1px solid var(--line); height: 34px; }
+.mp-corner { font-weight: 700; }
+.mp-tick { position: absolute; top: 9px; font-size: .68rem; color: var(--muted); padding-left: 3px; white-space: nowrap; border-left: 1px solid var(--line); line-height: 1.6; }
+.mp-tick.we { color: #b45309; }
+.mp-group-head { width: 100%; border: 0; background: #f4efe8; cursor: pointer; text-align: left; font-weight: 700; padding: 0; border-bottom: 1px solid var(--line); }
+.mp-group-head .mp-left { flex-direction: row; justify-content: flex-start; gap: .4rem; align-items: center; width: 100%; border-right: 0; }
+.mp-row { border-bottom: 1px solid #f0ebe4; background: #fff; }
+.mp-row.unit .mp-left { padding-left: 1.6rem; color: var(--muted); }
+.mp-line { position: absolute; top: 0; bottom: 0; border-left: 1px solid #f1ece6; }
+.mp-line.we { border-left-color: #f6e7d2; }
+.mp-now { position: absolute; top: 0; bottom: 0; border-left: 2px solid var(--red); z-index: 1; }
+.mp-booking { position: absolute; height: 20px; border: 0; border-radius: 5px; color: #fff; font-size: .7rem; font-weight: 600; padding: 0 6px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; z-index: 2; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+.mp-booking.open { border-top-right-radius: 0; border-bottom-right-radius: 0; background-image: linear-gradient(90deg, transparent 85%, rgba(255,255,255,.35)); }
+@media (max-width: 760px) { .mp-left { width: 130px; } }

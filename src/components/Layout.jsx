@@ -28,16 +28,16 @@ export default function Layout({ children }) {
   const tabs = isRegisseur ? [
     { to: '/missions', label: 'Mes livraisons', icon: <TruckIcon size={18} /> },
   ] : isAnimateur ? [] : isClientCom ? [
-    { to: '/animations', label: 'Animations', icon: '🎉' },
-    { to: '/demandes', label: 'Demandes', icon: <StepsIcon size={14} /> },
+    { to: '/animations', label: 'Animations', icon: <img className="nav-img" src="/icones/animations.svg" alt="" /> },
+    { to: '/demandes', label: 'Demandes', icon: '📋' },
     { to: '/sites', label: 'Sites', icon: '📍' },
   ] : [
-    { to: '/superbock', label: 'Superstock', icon: '🍺' },
-    { to: '/animations', label: 'Animations', icon: '🎉' },
-    { to: '/demandes', label: 'Demandes', icon: <StepsIcon size={14} /> },
+    { to: '/superbock', label: 'Superstock', icon: <img className="nav-img" src="/icones/superstock.svg" alt="" /> },
+    { to: '/animations', label: 'Animations', icon: <img className="nav-img" src="/icones/animations.svg" alt="" /> },
+    { to: '/demandes', label: 'Demandes', icon: '📋' },
     { to: '/devis', label: 'Devis', icon: '💶' },
     !readOnly && { to: '/sites', label: 'Sites', icon: '📍' },
-    (isStaff || isChef) && { to: '/stock', label: 'Stock', icon: '📦' },
+    (isStaff || isChef) && { to: '/stock', label: 'Stock', icon: <img className="nav-img" src="/icones/stock.svg" alt="" /> },
     { to: '/planning', label: 'Planning', icon: '📅' },
     isStaff && { to: '/keemia', label: 'Suivi', icon: '🚚' },
     isOffice && { to: '/refacturation', label: 'Refacturation', icon: '🧾' },

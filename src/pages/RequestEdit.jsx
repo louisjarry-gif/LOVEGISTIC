@@ -6,7 +6,7 @@ import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom'
 import { supabase, q, humanError } from '../lib/supabase'
 import { useStock, loadSites } from '../lib/data'
 import { cart, useCart } from '../lib/cart'
-import { articleName, toLocalInput, fromLocalInput, unitCode, STATUS, DEPOT_SLOTS } from '../lib/format'
+import { articleName, toLocalInput, fromLocalInput, unitCode, STATUS, DEPOT_SLOTS, fmtDate } from '../lib/format'
 import { Field, ErrorBox, Loading, Thumb, StatusBadge, Modal } from '../components/ui.jsx'
 import { confirmT } from '../lib/i18n.jsx'
 import SitePicker from '../components/SitePicker.jsx'
@@ -45,6 +45,7 @@ export default function RequestEdit() {
   const [existing, setExisting] = useState(null)
   const [sameSite, setSameSite] = useState(true)
   const [conflicts, setConflicts] = useState([])
+  const [usedBefore, setUsedBefore] = useState([]) // matériel sorti qui revient avant la livraison
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const [short, setShort] = useState(null)
@@ -152,13 +153,15 @@ export default function RequestEdit() {
 
   // Vérification de disponibilité en direct
   useEffect(() => {
-    if (!h.has_delivery || payloadLines.length === 0) { setConflicts([]); return }
+    if (!h.has_delivery || payloadLines.length === 0) { setConflicts([]); setUsedBefore([]); return }
     const t = setTimeout(async () => {
       const { data, error } = await supabase.rpc('check_availability', {
         p_lines: payloadLines, p_delivery_at: header.delivery_at, p_pickup_at: header.pickup_at,
         p_has_pickup: h.has_pickup, p_exclude: id || null,
       })
       if (!error) setConflicts(data || [])
+      const n = await supabase.rpc('availability_notes', { p_lines: payloadLines, p_delivery_at: header.delivery_at, p_exclude: id || null })
+      if (!n.error) setUsedBefore(n.data || [])
     }, 400)
     return () => clearTimeout(t)
   }, [payloadLines, header.delivery_at, header.pickup_at, h.has_delivery, h.has_pickup, id])
@@ -337,6 +340,9 @@ export default function RequestEdit() {
                   <strong>{articleName(a)}</strong>
                   <div className="muted small">{u ? unitCode(a, u) : a.individualized ? <>{a.reference} · <em>références choisies par la logistique</em></> : a.reference} · {a.total} en stock</div>
                   {a.pending && <span className="tag-warn">Nouvel article proposé, à valider par Keemia</span>}
+                  {!c && usedBefore.filter((x) => x.article_id === l.article_id).map((x) => (
+                    <div key={x.request_id} className="used-before small">↺ Utilisé avant : <Link to={`/demandes/${x.request_id}`} target="_blank">{x.title}</Link> du {fmtDate(x.delivery_at)} au {fmtDate(x.pickup_at)} ({x.qty}, retour prévu avant ta livraison)</div>
+                  ))}
                   {c && (
                     <div className="conflict-msg">
                       {c.unit_id ? 'Cette référence est déjà prise ou indisponible sur la période.' : `Disponible sur la période : ${c.available} (demandé : ${c.requested}).`}

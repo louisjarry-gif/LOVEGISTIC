@@ -80,7 +80,7 @@ export async function loadProfiles() {
 }
 
 export async function loadRequests(statuses) {
-  let query = supabase.from('requests').select('*, request_lines(id, article_id, unit_id, qty_delivery, qty_pickup), request_groups(name), budgets(name), depots(name)').order('delivery_at', { ascending: true, nullsFirst: false })
+  let query = supabase.from('requests').select('*, request_lines(id, article_id, unit_id, qty_delivery, qty_pickup, prepared), request_groups(name), budgets(name), depots(name)').order('delivery_at', { ascending: true, nullsFirst: false })
   if (statuses) query = query.in('status', statuses)
   return q(query)
 }

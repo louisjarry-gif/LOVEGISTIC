@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useParams, useNavigate, Link } from 'react-router-dom'
+import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom'
 import { supabase, q, humanError } from '../lib/supabase'
 import { loadStock, loadProfiles } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
@@ -14,10 +14,11 @@ import { articleName } from '../lib/format'
 import { confirmT } from '../lib/i18n.jsx'
 
 const DIMS = [['length_cm', 'Longueur (cm)'], ['width_cm', 'Largeur (cm)'], ['height_cm', 'Hauteur (cm)'], ['diameter_cm', 'Diamètre (cm)'], ['weight_kg', 'Poids (kg)']]
-const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', length_cm: '', width_cm: '', height_cm: '', diameter_cm: '', weight_kg: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0, area_units: '', area_m2: '', is_kit: false, kit_animations: false, kit_type: '' }
+const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', length_cm: '', width_cm: '', height_cm: '', diameter_cm: '', weight_kg: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0, area_units: '', area_m2: '', is_kit: false, kit_animations: false, kit_type: '', reservable: false }
 
 export default function ArticleEdit() {
   const { id } = useParams()
+  const [params] = useSearchParams()
   const isNew = id === 'nouveau'
   const nav = useNavigate()
   const { isStaff } = useAuth()
@@ -41,7 +42,8 @@ export default function ArticleEdit() {
   useEffect(() => {
     if (!data) return
     const a = data.a
-    setF(a ? { ...NEW, ...a, dluo: a.dluo || '', alert_threshold: a.alert_threshold ?? '', area_units: a.area_units ?? '', area_m2: a.area_m2 ?? '', kit_type: a.kit_type || '', ...Object.fromEntries(DIMS.map(([k]) => [k, a[k] ?? ''])) } : { ...NEW })
+    setF(a ? { ...NEW, ...a, dluo: a.dluo || '', alert_threshold: a.alert_threshold ?? '', area_units: a.area_units ?? '', area_m2: a.area_m2 ?? '', kit_type: a.kit_type || '', ...Object.fromEntries(DIMS.map(([k]) => [k, a[k] ?? ''])) } : { ...NEW, is_kit: params.get('kit') === '1' })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data])
 
   // Après création, l'URL change avant le rechargement : on attend les données du bon article
@@ -60,7 +62,7 @@ export default function ArticleEdit() {
         ...Object.fromEntries(DIMS.map(([k]) => [k, f[k] === '' || f[k] == null ? null : +String(f[k]).replace(',', '.')])),
         area_units: f.area_units === '' || f.area_m2 === '' ? null : Math.max(1, +f.area_units || 1),
         area_m2: f.area_units === '' || f.area_m2 === '' ? null : +String(f.area_m2).replace(',', '.'),
-        is_kit: !!f.is_kit, kit_animations: !!f.is_kit && !!f.kit_animations, kit_type: f.is_kit && (f.kit_type || '').trim() ? f.kit_type.trim() : null,
+        is_kit: !!f.is_kit, kit_animations: !!f.is_kit && !!f.kit_animations, kit_type: f.is_kit && (f.kit_type || '').trim() ? f.kit_type.trim() : null, reservable: !!f.reservable,
       }
       if (!a?.individualized) Object.assign(payload, { qty_good: +f.qty_good || 0, qty_medium: +f.qty_medium || 0, qty_bad: +f.qty_bad || 0, qty_hs: +f.qty_hs || 0 })
       if (isNew) {
@@ -173,7 +175,7 @@ export default function ArticleEdit() {
   return (
     <div className="page narrow">
       <Link to="/stock" className="link">← Stock</Link>
-      <h1>{isNew ? 'Nouvel article' : f.name_fr}</h1>
+      <h1>{isNew ? (f.is_kit ? <><KitIcon size={24} /> Nouveau kit</> : 'Nouvel article') : f.name_fr}</h1>
       <ErrorBox error={error} />
       {msg && <div className="info-box">{msg}</div>}
       {a?.pending && (
@@ -227,7 +229,7 @@ export default function ArticleEdit() {
           </div>
         </Field>
         <div className="row2">
-          <label className="check"><input type="checkbox" checked={!!f.is_kit} onChange={(e) => setF({ ...f, is_kit: e.target.checked })} /> <KitIcon /> Cet article est un kit (composé d'autres articles)</label>
+          <label className="check" title="Les articles réservables apparaissent dans le Planning du matériel (pas les consommables comme les ecocups)"><input type="checkbox" checked={!!f.reservable} onChange={(e) => setF({ ...f, reservable: e.target.checked })} /> 📅 Réservable (visible dans le Planning du matériel)</label>
           {f.is_kit && <label className="check"><input type="checkbox" checked={!!f.kit_animations} onChange={(e) => setF({ ...f, kit_animations: e.target.checked })} /> 🎉 Affecté aux Animations</label>}
         </div>
         {f.is_kit && (

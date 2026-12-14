@@ -21,6 +21,13 @@ export default function Stock() {
   const [onlyPending, setOnlyPending] = useState(false)
   const [onlyNoArea, setOnlyNoArea] = useState(false)
   const [onlyKits, setOnlyKits] = useState(false)
+  const [resv, setResv] = useState({}) // coches « Réservable » modifiées depuis la liste
+  const isResv = (a) => resv[a.id] ?? !!a.reservable
+  async function toggleResv(a, v) {
+    setResv((x) => ({ ...x, [a.id]: v }))
+    const { error: e } = await supabase.from('articles').update({ reservable: v }).eq('id', a.id)
+    if (e) setResv((x) => ({ ...x, [a.id]: !v }))
+  }
 
   const categories = useMemo(() => data ? [...new Set(data.list.map((a) => a.category))].sort() : [], [data])
   const subcats = useMemo(() => data ? [...new Set(data.list.filter((a) => !cat || a.category === cat).map((a) => a.subcategory).filter(Boolean))].sort() : [], [data, cat])
@@ -46,7 +53,7 @@ export default function Stock() {
     <div className="page">
       <div className="page-head">
         <h1>Stock</h1>
-        {isStaff && <div className="actions"><Link className="btn primary" to="/stock/nouveau">+ Nouvel article</Link></div>}
+        {isStaff && <div className="actions"><Link className="btn kit-btn" to="/stock/nouveau?kit=1"><KitIcon /> + Nouveau kit</Link><Link className="btn primary" to="/stock/nouveau">+ Nouvel article</Link></div>}
       </div>
       {area && (
         <div className="area-summary">
@@ -84,7 +91,7 @@ export default function Stock() {
       {!data ? <Loading /> : (
         <div className="table-wrap">
           <table className="table stock-table">
-            <thead><tr><th></th><th>Article</th><th>Catégorie</th><th className="num">Bon</th><th className="num">Moyen</th><th className="num">Mauvais</th><th className="num">HS</th><th className="num">Total dispo</th>{depot && <th className="num">Au dépôt</th>}<th className="num">Surface</th><th className="num">Seuil</th></tr></thead>
+            <thead><tr><th></th><th>Article</th><th>Catégorie</th><th className="num">Bon</th><th className="num">Moyen</th><th className="num">Mauvais</th><th className="num">HS</th><th className="num">Total dispo</th>{depot && <th className="num">Au dépôt</th>}<th className="num">Surface</th><th className="num">Seuil</th><th className="num" title="Visible dans le Planning du matériel">Réservable</th></tr></thead>
             <tbody>
               {list.map((a) => (
                 <tr key={a.id} className={a.alert ? 'row-alert' : ''} onClick={() => nav(`/stock/${a.id}`)}>
@@ -98,6 +105,7 @@ export default function Stock() {
                   {depot && <td className="num"><b>{atDepot(a)}</b></td>}
                   <td className="num small">{a.area === null ? <span className="tag-warn">manquante</span> : fmtM2(a.area)}</td>
                   <td className="num muted">{a.alert_threshold ?? '—'}</td>
+                  <td className="num" onClick={(e) => e.stopPropagation()}><input type="checkbox" disabled={!isStaff} checked={isResv(a)} onChange={(e) => toggleResv(a, e.target.checked)} title="Réservable : visible dans le Planning du matériel" /></td>
                 </tr>
               ))}
             </tbody>

@@ -13,8 +13,23 @@ import { loadRequests, loadSites } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
 import { STATUS, statusInfo } from '../lib/format'
 import { Loading, ErrorBox } from '../components/ui.jsx'
+import MaterialPlanning from './MaterialPlanning.jsx'
 
 export default function Planning() {
+  const [tab, setTab] = useState(() => sessionStorage.getItem('planning-tab') || 'events')
+  const pick = (t) => { sessionStorage.setItem('planning-tab', t); setTab(t) }
+  return (
+    <div className="page wide">
+      <div className="tabs-inline">
+        <button className={tab === 'events' ? 'active' : ''} onClick={() => pick('events')}>Planning des évènements</button>
+        <button className={tab === 'material' ? 'active' : ''} onClick={() => pick('material')}>Planning du matériel</button>
+      </div>
+      {tab === 'events' ? <EventsPlanning /> : <MaterialPlanning />}
+    </div>
+  )
+}
+
+function EventsPlanning() {
   const nav = useNavigate()
   const { data, error } = useAsync(async () => {
     const [requests, sites] = await Promise.all([loadRequests(), loadSites()])
@@ -55,8 +70,7 @@ export default function Planning() {
   }, [data, status, site, showPast])
 
   return (
-    <div className="page">
-      <h1>Planning</h1>
+    <div>
       <div className="toolbar">
         <select value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">Tous les statuts</option>

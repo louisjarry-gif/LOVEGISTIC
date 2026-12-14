@@ -63,7 +63,6 @@ export function StepsIcon({ size = 18 }) {
 }
 
 // Suivi visuel d'une demande en 3 étapes
-const STEP_LEVEL = { reservation: 0, en_demande: 1, en_preparation: 1.5, preparee: 2, en_livraison: 2.5, livree: 3, recuperee: 3, terminee: 3, annulee: -1 }
 export function RequestSteps({ status, hasDelivery = true, kind }) {
   if (status === 'annulee') return null
   if (kind === 'depot') {
@@ -81,27 +80,22 @@ export function RequestSteps({ status, hasDelivery = true, kind }) {
       </ol>
     )
   }
-  const lvl = STEP_LEVEL[status] ?? 0
-  if (kind === 'retrait') {
-    const steps = [
-      { Icon: ClipboardIcon, label: lvl === 0 ? 'Pré-réservation' : 'Demandée', done: lvl >= 1, current: lvl < 1 },
-      { Icon: ParcelIcon, label: lvl === 1.5 ? 'En préparation' : 'Prête au dépôt', done: lvl >= 2, current: lvl === 1 || lvl === 1.5 },
-      { Icon: KeemiaIcon, label: 'Récupérée', done: lvl >= 3, current: lvl === 2 },
-    ]
-    return (
-      <ol className="req-steps">
-        {steps.map(({ Icon, label, done, current }, i) => (
-          <li key={i} className={done ? 'done' : current ? 'current' : ''}><span className="req-step-icon"><Icon size={18} /></span><small>{label}</small></li>
-        ))}
-      </ol>
-    )
-  }
+  // Une étape par statut réel : chaque attente a sa propre étape
+  const order = ['reservation', 'en_demande', 'en_preparation', 'preparee', 'en_livraison', 'livree']
+  const pos = Math.max(0, order.indexOf(['recuperee', 'terminee'].includes(status) ? 'livree' : status))
+  const done = (i) => pos > i || (i === 5 && pos === 5)
+  const cur = (i) => pos === i && i !== 5
+  const retrait = kind === 'retrait'
   const steps = [
-    { Icon: ClipboardIcon, label: lvl === 0 ? 'Pré-réservation' : 'Demandée', done: lvl >= 1, current: lvl < 1 },
-    { Icon: ParcelIcon, label: lvl === 1.5 ? 'En préparation' : 'Préparée', done: lvl >= 2, current: lvl === 1 || lvl === 1.5 },
-    { Icon: TruckIcon, label: lvl === 2.5 ? 'En cours de livraison' : 'Livrée', done: lvl >= 3, current: lvl === 2 || lvl === 2.5 },
-  ]
-  if (!hasDelivery) steps.pop()
+    { Icon: ClipboardIcon, label: pos === 0 ? 'Pré-réservation' : 'Demandée', done: done(0), current: cur(0) },
+    { Icon: CheckClipIcon, label: 'En cours de validation', done: done(1), current: cur(1) },
+    { Icon: ParcelIcon, label: pos === 2 ? 'En préparation' : retrait ? 'Prête au dépôt' : 'Préparée', done: done(2), current: cur(2) },
+    !retrait && { Icon: ClockIcon, label: 'En attente de mise en livraison', done: done(3), current: cur(3) },
+    retrait
+      ? { Icon: KeemiaIcon, label: 'Récupérée', done: pos >= 5, current: pos === 3 || pos === 4 }
+      : { Icon: TruckIcon, label: pos === 4 ? 'En cours de livraison' : 'Livrée', done: done(5), current: cur(4) },
+  ].filter(Boolean)
+  if (!hasDelivery && !retrait) steps.splice(3)
   return (
     <ol className="req-steps">
       {steps.map(({ Icon, label, done, current }, i) => (
@@ -111,6 +105,25 @@ export function RequestSteps({ status, hasDelivery = true, kind }) {
         </li>
       ))}
     </ol>
+  )
+}
+
+// Validation en cours (presse-papiers coché) et attente (horloge)
+export function CheckClipIcon({ size = 20 }) {
+  return (
+    <svg {...base(size)}>
+      <rect x="5" y="4" width="14" height="17" rx="2" />
+      <path d="M9 4V3h6v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z" fill="currentColor" />
+      <path d="m8.5 13 2.5 2.5 4.5-5" />
+    </svg>
+  )
+}
+export function ClockIcon({ size = 20 }) {
+  return (
+    <svg {...base(size)}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </svg>
   )
 }
 
