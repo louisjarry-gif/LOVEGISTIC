@@ -7,7 +7,7 @@ import { articleName, catLabel, normalize, unitCode, fmtDate, fmtM2, fmtPallets,
 import { supabase } from '../lib/supabase'
 import { useAsync } from '../lib/useAsync'
 import { Modal, Gallery, StateCounts, StateDot, Thumb, Loading, ErrorBox, Empty, ArticleDocs } from '../components/ui.jsx'
-import { StepsIcon, WarnSign } from '../components/Icons.jsx'
+import { StepsIcon, WarnSign, KitIcon } from '../components/Icons.jsx'
 import { useLang } from '../lib/i18n.jsx'
 import { addToCart } from '../lib/addArticle.js'
 
@@ -22,19 +22,22 @@ export default function Catalogue({ animations }) {
   const selection = useCart()
   const { lang } = useLang()
   const [search, setSearch] = useState('')
-  const [cat, setCat] = useState('')
+  const [cat, setCat] = useState(null)
   const [showEmpty, setShowEmpty] = useState(false)
   const [open, setOpen] = useState(null)
   const t = T.fr
 
-  const categories = useMemo(() => data ? [...new Set(data.list.map((a) => a.category))].sort() : [], [data])
+  // Animations : filtre par type de kit ; Superstock : par catégorie
+  const groupOf = (a) => (animations ? a.kit_type || '' : a.category)
+  const categories = useMemo(() => data ? [...new Set(data.list.filter((a) => !animations || (a.is_kit && a.kit_animations)).map((a) => (animations ? a.kit_type || '' : a.category)))].sort((x, y) => (x === '') - (y === '') || x.localeCompare(y)) : [], [data, animations])
+  const groupLabel = (c) => (animations ? c || 'Autres kits' : catLabel(c, lang))
   const filtered = useMemo(() => {
     if (!data) return []
     const s = normalize(search).trim()
     return data.list.filter((a) => {
       if (a.pending && !isStaff) return false
       if (animations && !(a.is_kit && a.kit_animations)) return false
-      if (cat && a.category !== cat) return false
+      if (cat !== null && groupOf(a) !== cat) return false
       if (!showEmpty && a.total === 0 && !s) return false
       if (!s) return true
       const hay = normalize([a.name_fr, a.name_en, a.name_pt, a.reference, a.subcategory, catLabel(a.category, 'fr'), catLabel(a.category, 'en'), catLabel(a.category, 'pt')].join(' '))
@@ -44,9 +47,10 @@ export default function Catalogue({ animations }) {
 
   const grouped = useMemo(() => {
     const g = {}
-    for (const a of filtered) (g[a.category] ||= []).push(a)
-    return Object.entries(g)
-  }, [filtered])
+    for (const a of filtered) (g[groupOf(a)] ||= []).push(a)
+    return Object.entries(g).sort(([x], [y]) => categories.indexOf(x) - categories.indexOf(y))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtered, categories])
 
   return (
     <div className="page">
@@ -59,15 +63,17 @@ export default function Catalogue({ animations }) {
             <h1><em>Super Bock</em> - Superstock Keemia</h1>
             <p>Consulte le matériel disponible et prépare tes demandes de livraison et de récupération.</p>
           </>}
-          {area && !isClientCom && <p className="hero-area">📐 Surface occupée au dépôt : <b>{fmtM2(area.m2)}</b> · {fmtPallets(area.m2)}</p>}
         </div>
       </section>
 
       <div className="toolbar sticky">
         <input className="search" type="search" placeholder={t.search} value={search} onChange={(e) => setSearch(e.target.value)} />
-        <div className="chips">
-          <button className={!cat ? 'chip active' : 'chip'} onClick={() => setCat('')}>{t.all}</button>
-          {categories.map((c) => <button key={c} className={cat === c ? 'chip active' : 'chip'} onClick={() => setCat(c)}>{catLabel(c, lang)}</button>)}
+        <div className="chips-row">
+          <div className="chips">
+            <button className={cat === null ? 'chip active' : 'chip'} onClick={() => setCat(null)}>{t.all}</button>
+            {categories.filter((c) => !animations || c !== '' || categories.length > 1).map((c) => <button key={c || '-'} className={cat === c ? 'chip active' : 'chip'} onClick={() => setCat(c)}>{groupLabel(c)}</button>)}
+          </div>
+          {area && !isClientCom && <p className="toolbar-area">📐 Surface occupée au dépôt : <b>{fmtM2(area.m2)}</b> · {fmtPallets(area.m2)}</p>}
         </div>
         <label className="check small"><input type="checkbox" checked={showEmpty} onChange={(e) => setShowEmpty(e.target.checked)} /> {t.empty}</label>
       </div>
@@ -75,7 +81,7 @@ export default function Catalogue({ animations }) {
       <ErrorBox error={error} />
       {!data ? <Loading /> : filtered.length === 0 ? <Empty>{t.noResult}</Empty> : grouped.map(([c, items]) => (
         <section key={c}>
-          <h2 className="cat-title">{catLabel(c, lang)} <small>{items.length}</small></h2>
+          <h2 className="cat-title">{groupLabel(c)} <small>{items.length}</small></h2>
           <div className="grid">
             {items.map((a) => {
               const inCart = selection.filter((l) => l.article_id === a.id).reduce((s, l) => s + l.qty_delivery, 0)
@@ -88,7 +94,7 @@ export default function Catalogue({ animations }) {
                   </div>
                   <div className="article-info">
                     <strong>{articleName(a, lang)}</strong>
-                    <small className="muted">{a.reference}{a.is_kit && <span className="kit-tag">🧰 Kit</span>}</small>
+                    <small className="muted">{a.reference}{a.is_kit && <span className="kit-tag"><KitIcon size={12} /> Kit</span>}</small>
                     <QtyLine a={a} t={t} />
                     <StateCounts stock={a.stock} compact />
                   </div>
@@ -135,7 +141,7 @@ function ArticleModal({ a, stock, lang, t, onClose }) {
           <ArticleDocs a={a} />
           {a.is_kit && a.components.length > 0 && (
             <>
-              <h4>🧰 Contenu du kit</h4>
+              <h4><KitIcon /> Contenu du kit</h4>
               <ul className="kit-list">
                 {a.components.map((c) => { const b = stock.byId[c.article_id]; return b ? <li key={c.article_id}><Thumb photos={b.photos} size={32} /><span className="grow">{c.qty} × {articleName(b, lang)}</span><small className="muted">{RETURN_MODES[c.return_mode]}</small></li> : null })}
               </ul>

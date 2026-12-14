@@ -261,7 +261,7 @@ export default function RequestEdit() {
       {isRetrait && (
         <div className="card">
           <h3><KeemiaIcon /> Mise à disposition au dépôt Keemia</h3>
-          {stock?.depots.length > 1 && (
+          {isStaff && stock?.depots.length > 1 && (
             <Field label="Dépôt" required>
               <select value={h.depot_id || stock.depots.find((d) => d.is_default)?.id || ''} onChange={(e) => set('depot_id', stock.depots.find((d) => d.id === e.target.value)?.is_default ? null : e.target.value)}>
                 {stock.depots.map((d) => <option key={d.id} value={d.id}>{d.name}{d.address ? ` · ${d.address}` : ''}</option>)}

@@ -85,7 +85,7 @@ export default function InboundEdit() {
       <p className="muted">Préviens Keemia du matériel qui va arriver au dépôt. À la réception, Keemia contrôle et l'intègre au stock, et tu es notifié.</p>
       <ErrorBox error={error} />
       <div className="card">
-        {stock.depots.length > 1 && (
+        {isStaff && stock.depots.length > 1 && (
           <Field label="Dépôt de livraison" required>
             <select value={depot || stock.depots.find((d) => d.is_default)?.id || ''} onChange={(e) => setDepot(stock.depots.find((d) => d.id === e.target.value)?.is_default ? null : e.target.value)}>
               {stock.depots.map((d) => <option key={d.id} value={d.id}>{d.name}{d.address ? ` · ${d.address}` : ''}</option>)}

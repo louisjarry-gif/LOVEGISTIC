@@ -9,6 +9,9 @@ import { useNamedList, NamedListManager } from '../components/NamedList.jsx'
 import { Loading, ErrorBox, Empty } from '../components/ui.jsx'
 import RequestCard from '../components/RequestCard.jsx'
 
+// Onglets : en cours (hors pré-réservations), pré-réservations, historique
+const tabStatuses = (tab) => (tab === 'pre' ? ['reservation'] : tab === 'past' ? PAST_STATUSES : ACTIVE_STATUSES.filter((x) => x !== 'reservation'))
+
 export default function Requests() {
   const [tab, setTab] = useState('active')
   const [status, setStatus] = useState('')
@@ -24,7 +27,7 @@ export default function Requests() {
 
   const list = useMemo(() => {
     if (!data) return []
-    const statuses = tab === 'active' ? ACTIVE_STATUSES : PAST_STATUSES
+    const statuses = tabStatuses(tab)
     const s = normalize(search)
     let l = data.requests.filter((r) => statuses.includes(r.status) && (!status || r.status === status) && (!group || r.group_id === group))
     if (s) l = l.filter((r) => normalize(`${r.number} ${r.title} ${data.sites[r.delivery_site_id]?.name || ''} ${data.sites[r.pickup_site_id]?.name || ''}`).includes(s))
@@ -45,6 +48,7 @@ export default function Requests() {
       </div>
       <div className="tabs-inline">
         <button className={tab === 'active' ? 'active' : ''} onClick={() => { setTab('active'); setStatus('') }}>En cours</button>
+        <button className={tab === 'pre' ? 'active' : ''} onClick={() => { setTab('pre'); setStatus('') }}>Pré-réservations</button>
         <button className={tab === 'past' ? 'active' : ''} onClick={() => { setTab('past'); setStatus('') }}>Historique</button>
       </div>
       <div className="toolbar">
@@ -54,10 +58,12 @@ export default function Requests() {
           {(groups || []).filter((g) => g.active).map((g) => <option key={g.id} value={g.id} data-no-translate>🎪 {g.name}</option>)}
         </select>
         {['client', 'client_com', 'chef_projet', 'admin'].includes(profile.role) && <button type="button" className="btn small ghost" onClick={() => setManaging(true)} title="Créer, renommer ou supprimer des groupes">Gérer les groupes</button>}
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">Tous les statuts</option>
-          {(tab === 'active' ? ACTIVE_STATUSES : PAST_STATUSES).map((s) => <option key={s} value={s}>{STATUS[s].label}</option>)}
-        </select>
+        {tab !== 'pre' && (
+          <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">Tous les statuts</option>
+            {tabStatuses(tab).map((s) => <option key={s} value={s}>{STATUS[s].label}</option>)}
+          </select>
+        )}
       </div>
       <ErrorBox error={error} />
       {managing && <NamedListManager kind="groups" items={groups} onChanged={reloadGroups} onClose={() => setManaging(false)} />}

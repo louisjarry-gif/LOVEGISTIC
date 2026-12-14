@@ -47,7 +47,7 @@ export default function Layout({ children }) {
   return (
     <div className="app">
       <header className="topbar">
-        <Link to="/" className="brand"><Logo /><KeemiaIcon size={22} /></Link>
+        <span className="brand"><Logo /><KeemiaIcon size={36} /></span>
         <nav className="tabs desktop-only">
           {tabs.map((t) => <NavLink key={t.to} to={t.to}>{t.label}</NavLink>)}
         </nav>

@@ -6,6 +6,7 @@ import { useAsync } from '../lib/useAsync'
 import { uploadPhoto, uploadFile } from '../lib/upload'
 import SubcategorySelect from '../components/SubcategorySelect.jsx'
 import { CATEGORIES, STATES, RETURN_MODES, fmtDateTime, personName, unitCode, stateLabel, fmtM2 } from '../lib/format'
+import { KitIcon } from '../components/Icons.jsx'
 import { useAuth } from '../lib/auth.jsx'
 import { Loading, ErrorBox, Field, Thumb } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
@@ -13,7 +14,7 @@ import { articleName } from '../lib/format'
 import { confirmT } from '../lib/i18n.jsx'
 
 const DIMS = [['length_cm', 'Longueur (cm)'], ['width_cm', 'Largeur (cm)'], ['height_cm', 'Hauteur (cm)'], ['diameter_cm', 'Diamètre (cm)'], ['weight_kg', 'Poids (kg)']]
-const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', length_cm: '', width_cm: '', height_cm: '', diameter_cm: '', weight_kg: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0, area_units: '', area_m2: '', is_kit: false, kit_animations: false }
+const NEW = { reference: '', name_fr: '', name_en: '', name_pt: '', category: 'FURNITURES', subcategory: '', conditioning: '', comment: '', instruction: '', dluo: '', alert_threshold: '', length_cm: '', width_cm: '', height_cm: '', diameter_cm: '', weight_kg: '', qty_good: 0, qty_medium: 0, qty_bad: 0, qty_hs: 0, area_units: '', area_m2: '', is_kit: false, kit_animations: false, kit_type: '' }
 
 export default function ArticleEdit() {
   const { id } = useParams()
@@ -22,7 +23,7 @@ export default function ArticleEdit() {
   const { isStaff } = useAuth()
   const ro = !isStaff
   const [adjDepot, setAdjDepot] = useState('')
-  const { data, error: loadError, reload } = useAsync(async () => {
+  const { data, error: loadError, loading, reload } = useAsync(async () => {
     const stock = await loadStock()
     if (isNew) return { stock, a: null, movements: [], profiles: await loadProfiles() }
     const [movements, profiles] = await Promise.all([
@@ -40,10 +41,11 @@ export default function ArticleEdit() {
   useEffect(() => {
     if (!data) return
     const a = data.a
-    setF(a ? { ...NEW, ...a, dluo: a.dluo || '', alert_threshold: a.alert_threshold ?? '', area_units: a.area_units ?? '', area_m2: a.area_m2 ?? '', ...Object.fromEntries(DIMS.map(([k]) => [k, a[k] ?? ''])) } : { ...NEW })
+    setF(a ? { ...NEW, ...a, dluo: a.dluo || '', alert_threshold: a.alert_threshold ?? '', area_units: a.area_units ?? '', area_m2: a.area_m2 ?? '', kit_type: a.kit_type || '', ...Object.fromEntries(DIMS.map(([k]) => [k, a[k] ?? ''])) } : { ...NEW })
   }, [data])
 
-  if (!data || !f) return <div className="page"><ErrorBox error={loadError} /><Loading /></div>
+  // Après création, l'URL change avant le rechargement : on attend les données du bon article
+  if (!data || !f || (!isNew && data.a?.id !== id)) return <div className="page"><ErrorBox error={loadError} />{!loadError && data && !isNew && !data.a && !loading ? <p className="muted">Article introuvable.</p> : <Loading />}</div>
   const a = data.a
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   const subcats = [...new Set(data.stock.list.filter((x) => x.category === f.category).map((x) => x.subcategory))].sort()
@@ -58,7 +60,7 @@ export default function ArticleEdit() {
         ...Object.fromEntries(DIMS.map(([k]) => [k, f[k] === '' || f[k] == null ? null : +String(f[k]).replace(',', '.')])),
         area_units: f.area_units === '' || f.area_m2 === '' ? null : Math.max(1, +f.area_units || 1),
         area_m2: f.area_units === '' || f.area_m2 === '' ? null : +String(f.area_m2).replace(',', '.'),
-        is_kit: !!f.is_kit, kit_animations: !!f.is_kit && !!f.kit_animations,
+        is_kit: !!f.is_kit, kit_animations: !!f.is_kit && !!f.kit_animations, kit_type: f.is_kit && (f.kit_type || '').trim() ? f.kit_type.trim() : null,
       }
       if (!a?.individualized) Object.assign(payload, { qty_good: +f.qty_good || 0, qty_medium: +f.qty_medium || 0, qty_bad: +f.qty_bad || 0, qty_hs: +f.qty_hs || 0 })
       if (isNew) {
@@ -210,7 +212,7 @@ export default function ArticleEdit() {
               <label>HS<input type="number" min="0" value={f.qty_hs} onChange={set('qty_hs')} /></label>
             </div>
             {!isNew && <Field label="Motif si tu changes les quantités"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex. : inventaire, casse, réassort…" /></Field>}
-            {data.stock.depots.length > 1 && <Field label="Dépôt concerné par le changement de quantité"><select value={adjDepot} onChange={(e) => setAdjDepot(e.target.value)}>{data.stock.depots.map((d) => <option key={d.id} value={d.is_default ? '' : d.id}>{d.name}</option>)}</select></Field>}
+            {isStaff && data.stock.depots.length > 1 && <Field label="Dépôt concerné par le changement de quantité"><select value={adjDepot} onChange={(e) => setAdjDepot(e.target.value)}>{data.stock.depots.map((d) => <option key={d.id} value={d.is_default ? '' : d.id}>{d.name}</option>)}</select></Field>}
           </>
         )}
         <div className="dims-inputs">
@@ -225,9 +227,16 @@ export default function ArticleEdit() {
           </div>
         </Field>
         <div className="row2">
-          <label className="check"><input type="checkbox" checked={!!f.is_kit} onChange={(e) => setF({ ...f, is_kit: e.target.checked })} /> 🧰 Cet article est un kit (composé d'autres articles)</label>
+          <label className="check"><input type="checkbox" checked={!!f.is_kit} onChange={(e) => setF({ ...f, is_kit: e.target.checked })} /> <KitIcon /> Cet article est un kit (composé d'autres articles)</label>
           {f.is_kit && <label className="check"><input type="checkbox" checked={!!f.kit_animations} onChange={(e) => setF({ ...f, kit_animations: e.target.checked })} /> 🎉 Affecté aux Animations</label>}
         </div>
+        {f.is_kit && (
+          <Field label="Type de kit" hint="Sert de filtre dans l'onglet Animations. Choisis un type existant ou écris-en un nouveau.">
+            <input list="kit-types" value={f.kit_type} onChange={set('kit_type')} placeholder="Ex. : Animation bar, Jeu, Photobooth…" />
+            <datalist id="kit-types">{[...new Set(data.stock.list.map((x) => x.kit_type).filter(Boolean))].sort().map((t) => <option key={t} value={t} />)}</datalist>
+          </Field>
+        )}
+        {isNew && f.is_kit && <div className="info-box">Enregistre le kit : tu pourras ensuite choisir les articles qui le composent, juste en dessous du formulaire.</div>}
         <Field label="Conditionnement / état / DLUO"><input value={f.conditioning} onChange={set('conditioning')} /></Field>
         <Field label="DLUO (date)"><input type="date" value={f.dluo} onChange={set('dluo')} /></Field>
         <Field label="Commentaire (visible par le client)"><textarea rows={2} value={f.comment} onChange={set('comment')} /></Field>
@@ -240,8 +249,8 @@ export default function ArticleEdit() {
 
       {!isNew && (
         <>
-          {a.is_kit && <KitCard a={a} stock={data.stock} onError={setError} reload={reload} />}
-          {data.stock.depots.length > 1 && <DepotCard a={a} stock={data.stock} onError={setError} reload={reload} />}
+          {a.is_kit && <KitCard a={a} stock={data.stock} staff={isStaff} onError={setError} reload={reload} />}
+          {isStaff && data.stock.depots.length > 1 && <DepotCard a={a} stock={data.stock} onError={setError} reload={reload} />}
           <div className="card">
             <h3>Photos d'illustration</h3>
             <PhotoGrid photos={a.photos} onDelete={delPhoto} onCover={(p) => makeCover(p, a.photos)} />
@@ -324,7 +333,7 @@ export default function ArticleEdit() {
                     {data.movements.map((m) => (
                       <tr key={m.id}>
                         <td>{fmtDateTime(m.created_at)}</td>
-                        <td>{m.kind.replace('_', ' ')}</td>
+                        <td>{{ kit_montage: 'kit constitué', kit_demontage: 'kit déconditionné' }[m.kind] || m.kind.replace('_', ' ')}</td>
                         <td>{m.unit_id && data.stock.unitById[m.unit_id] ? unitCode(a, data.stock.unitById[m.unit_id]) + ' ' : ''}{m.state ? stateLabel(m.state) : ''}</td>
                         <td className="num">{m.qty > 0 ? '+' : ''}{m.qty}</td>
                         <td>{m.request_id ? <Link to={`/demandes/${m.request_id}`}>{m.requests?.title}</Link> : ''}</td>
@@ -344,8 +353,8 @@ export default function ArticleEdit() {
   )
 }
 
-// Kit : composants, montage et démontage
-function KitCard({ a, stock, onError, reload }) {
+// Kit : composants, constitution et déconditionnement
+function KitCard({ a, stock, staff, onError, reload }) {
   const [count, setCount] = useState(1)
   const [depot, setDepot] = useState('')
   const [busy, setBusy] = useState(false)
@@ -361,7 +370,7 @@ function KitCard({ a, stock, onError, reload }) {
   const possible = a.components.length ? Math.min(...a.components.map((c) => { const b = stock.byId[c.article_id]; return b ? Math.floor(b.total / c.qty) : 0 })) : 0
   return (
     <div className="card">
-      <h3>🧰 Composition du kit</h3>
+      <h3><KitIcon /> Composition du kit</h3>
       <p className="muted small">Quantité de chaque article dans un kit, et ce qui doit revenir au retour (le contrôle du retour se fait article par article).</p>
       {a.components.map((c) => {
         const b = stock.byId[c.article_id]
@@ -378,14 +387,14 @@ function KitCard({ a, stock, onError, reload }) {
       <ArticleSearch stock={stock} filter={(b) => b.id !== a.id && !b.is_kit && !b.individualized && !a.components.some((c) => c.article_id === b.id)} onPick={addComp} placeholder="Ajouter un article au kit…" />
       {a.components.length > 0 && (
         <div className="kit-build">
-          <p><b>{a.qty_good}</b> kit(s) monté(s) en stock · composants disponibles pour <b>{possible}</b> kit(s) de plus.</p>
+          <p><b>{a.qty_good}</b> kit(s) constitué(s) en stock · composants disponibles pour <b>{possible}</b> kit(s) de plus.</p>
           <div className="actions left">
             <label className="small">Nombre de kits <input className="tiny-input" type="number" min="1" value={count} onChange={(e) => setCount(Math.max(1, +e.target.value || 1))} /></label>
-            {stock.depots.length > 1 && <select value={depot} onChange={(e) => setDepot(e.target.value)}>{stock.depots.map((d) => <option key={d.id} value={d.is_default ? '' : d.id}>{d.name}</option>)}</select>}
-            <button type="button" className="btn primary" disabled={busy} onClick={() => confirmT('Monter {n} kit(s) ? Les composants seront retirés du stock.', { n: count }) && run('build_kits', { p_kit: a.id, p_count: count, p_depot: depot || null })}>🔧 Monter</button>
-            <button type="button" className="btn" disabled={busy || a.qty_good < 1} onClick={() => confirmT('Démonter {n} kit(s) ? Les composants reviennent en stock.', { n: count }) && run('dismantle_kits', { p_kit: a.id, p_count: count, p_depot: depot || null })}>Démonter</button>
+            {staff && stock.depots.length > 1 && <select value={depot} onChange={(e) => setDepot(e.target.value)}>{stock.depots.map((d) => <option key={d.id} value={d.is_default ? '' : d.id}>{d.name}</option>)}</select>}
+            <button type="button" className="btn primary" disabled={busy} onClick={() => confirmT('Constituer {n} kit(s) ? Les composants seront retirés du stock.', { n: count }) && run('build_kits', { p_kit: a.id, p_count: count, p_depot: depot || null })}>Constituer</button>
+            <button type="button" className="btn" disabled={busy || a.qty_good < 1} onClick={() => confirmT('Déconditionner {n} kit(s) ? Les composants reviennent en stock.', { n: count }) && run('dismantle_kits', { p_kit: a.id, p_count: count, p_depot: depot || null })}>Déconditionner</button>
           </div>
-          <p className="muted small">Pour corriger le nombre de kits montés ou utilisés, modifie simplement les quantités de l'article ci-dessus.</p>
+          <p className="muted small">Pour corriger le nombre de kits constitués ou utilisés, modifie simplement les quantités de l'article ci-dessus.</p>
         </div>
       )}
     </div>

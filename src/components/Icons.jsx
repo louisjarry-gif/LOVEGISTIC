@@ -150,3 +150,15 @@ export function WarnSign({ title = 'Pièces en mauvais état en stock' }) {
 export function KeemiaIcon({ size = 20 }) {
   return <span className="keemia-k" style={{ width: size + 4, height: size + 4 }}><img src="/keemia-k.png" alt="Keemia" width={size} height={size} /></span>
 }
+
+// Mallette des kits, en orange
+export function KitIcon({ size = 16 }) {
+  return (
+    <svg className="kit-icon" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={{ verticalAlign: '-0.15em', flex: 'none' }}>
+      <path d="M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6" fill="none" stroke="#c2410c" strokeWidth="2" />
+      <rect x="2.5" y="6" width="19" height="14" rx="2.5" fill="#f97316" />
+      <rect x="2.5" y="11" width="19" height="2" fill="#c2410c" />
+      <rect x="10" y="10" width="4" height="4" rx="1" fill="#fff7ed" />
+    </svg>
+  )
+}

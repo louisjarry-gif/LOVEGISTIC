@@ -7,7 +7,7 @@ import { useAuth } from '../lib/auth.jsx'
 import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel, STATUS, RETURN_MODES } from '../lib/format'
 import { Loading, ErrorBox, StatusBadge, Thumb, Modal, StateDot } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
-import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon, KeemiaIcon } from '../components/Icons.jsx'
+import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon, KeemiaIcon, KitIcon } from '../components/Icons.jsx'
 import { ArticleDocs } from '../components/ui.jsx'
 import { StartDeliveryModal, ValidateDeliveryModal, AddPhotosButton, AssignmentCard, DeliveryProof, ReceptionModal } from '../components/Delivery.jsx'
 import { QUOTE_STATUS, fmtEur } from '../lib/format'
@@ -111,7 +111,7 @@ export default function RequestDetail() {
       <RequestSteps status={r.status} hasDelivery={r.has_delivery} kind={r.kind} />
       <ErrorBox error={error} />
 
-      {multiDepot && !isRegisseur && (isStaff || isDepot || isRetrait) && (
+      {multiDepot && isStaff && (
         <div className="card depot-card no-print">
           <strong>🏭 Dépôt {isDepot ? 'de réception' : isRetrait ? 'de mise à disposition' : 'de préparation'} :</strong>{' '}
           {canDepot
@@ -571,7 +571,7 @@ function KitReturn({ x, a, planned, stock, onChange }) {
     <div className="prep-line">
       <div className="prep-head">
         <Thumb photos={a.photos} size={40} />
-        <div className="grow"><strong>🧰 {articleName(a)}</strong><div className="muted small">{a.reference} · kits sortis : {planned}</div></div>
+        <div className="grow"><strong><KitIcon /> {articleName(a)}</strong><div className="muted small">{a.reference} · kits sortis : {planned}</div></div>
         <label className="small">Kits revenus complets <input className="tiny-input" type="number" min="0" max={planned} value={x.kits} onChange={(e) => onChange({ kits: e.target.value })} /></label>
       </div>
       <p className="muted small">Pièces revenues des {planned - kits} kit(s) incomplet(s) (elles retournent dans le stock de chaque article) :</p>

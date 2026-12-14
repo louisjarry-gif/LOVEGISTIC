@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { supabase, humanError } from '../lib/supabase'
 import { ErrorBox, Field } from '../components/ui.jsx'
 import LangSwitch from '../components/LangSwitch.jsx'
@@ -13,12 +14,14 @@ export default function Login() {
   const [info, setInfo] = useState(null)
   const [busy, setBusy] = useState(false)
 
+  const nav = useNavigate()
   async function submit(e) {
     e.preventDefault()
     setBusy(true); setError(null); setInfo(null)
     if (mode === 'login') {
       const { error } = await supabase.auth.signInWithPassword({ email, password })
       if (error) setError(humanError(error))
+      else nav('/', { replace: true })
     } else {
       const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin })
       if (error) setError(humanError(error))

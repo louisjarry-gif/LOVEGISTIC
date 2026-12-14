@@ -72,7 +72,7 @@ export default function App() {
   return (
     <Layout>
       <Routes>
-        <Route path="/" element={<Navigate to={isStaff ? '/keemia' : '/superbock'} replace />} />
+        <Route path="/" element={<Navigate to="/superbock" replace />} />
         <Route path="/animations" element={<Catalogue animations />} />
         <Route path="/superbock" element={<Catalogue />} />
         <Route path="/demandes" element={<Requests />} />

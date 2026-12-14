@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useStock } from '../lib/data'
 import { supabase } from '../lib/supabase'
 import { useAsync } from '../lib/useAsync'
+import { KitIcon } from '../components/Icons.jsx'
 import { useAuth } from '../lib/auth.jsx'
 import { articleName, catLabel, normalize, fmtM2, fmtPallets, fmtEur } from '../lib/format'
 import { Loading, ErrorBox, Thumb } from '../components/ui.jsx'
@@ -38,7 +39,7 @@ export default function Stock() {
   const pendingCount = data?.list.filter((a) => a.pending).length || 0
   const alerts = data?.list.filter((a) => a.alert).length || 0
   const noArea = data?.list.filter((a) => a.area === null && !a.pending).length || 0
-  const multi = (data?.depots.length || 0) > 1
+  const multi = isStaff && (data?.depots.length || 0) > 1
   const dep = depot && area?.depots?.find((d) => d.id === depot)
 
   return (
@@ -88,7 +89,7 @@ export default function Stock() {
               {list.map((a) => (
                 <tr key={a.id} className={a.alert ? 'row-alert' : ''} onClick={() => nav(`/stock/${a.id}`)}>
                   <td><Thumb photos={a.photos} size={40} /></td>
-                  <td>{a.alert && <b className="alert-mark">! </b>}<strong>{articleName(a)}</strong>{a.is_kit && <span className="kit-tag">🧰 Kit{a.kit_animations ? ' · Animations' : ''}</span>}{a.individualized && <span className="tag">individualisé</span>}{a.pending && <span className="tag-warn">À valider</span>}<div className="muted small">{a.reference}</div>
+                  <td>{a.alert && <b className="alert-mark">! </b>}<strong>{articleName(a)}</strong>{a.is_kit && <span className="kit-tag"><KitIcon size={12} /> Kit{a.kit_animations ? ' · Animations' : ''}</span>}{a.individualized && <span className="tag">individualisé</span>}{a.pending && <span className="tag-warn">À valider</span>}<div className="muted small">{a.reference}</div>
                     {multi && !depot && Object.keys(a.depots).filter((k) => a.depots[k] > 0).length > 1 && <div className="depot-split">{data.depots.map((d) => a.depots[d.id] ? `${d.name} ${a.depots[d.id]}` : null).filter(Boolean).join(' · ')}</div>}
                   </td>
                   <td className="small">{catLabel(a.category)}<div className="muted">{a.subcategory}</div></td>

@@ -37,7 +37,7 @@ export default function Quotes() {
     isStaff && ['brouillon', 'Brouillons'],
     ['encours', 'En cours de validation'],
     ['modifies', 'Modifiés (nouvelle version)'],
-    ['passes', 'Passés'],
+    ['passes', 'Validés'],
   ].filter(Boolean)
   const list = groups[tab] || []
 
