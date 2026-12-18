@@ -87,6 +87,29 @@ export function RequestSteps({ status, hasDelivery = true, kind }) {
       </ol>
     )
   }
+  if (kind === 'animation') {
+    const order = ['en_demande', 'en_preparation', 'preparee', 'livree', 'recuperee', 'terminee']
+    const pos = order.indexOf(status)
+    const steps = [
+      { Icon: ClipboardIcon, label: 'Demandée' },
+      { Icon: CheckClipIcon, label: pos === 0 ? 'À valider (chef de projet)' : 'Validée' },
+      { Icon: ParcelIcon, label: pos === 1 ? 'En préparation' : 'Préparée' },
+      { Icon: AnimIcon, label: pos === 2 ? 'À remettre à l\'animateur' : 'Remise à l\'animateur' },
+      { Icon: ClockIcon, label: pos === 4 ? 'Retour à vérifier' : pos === 5 ? 'Retour vérifié' : 'Retour du matériel' },
+    ]
+    // étape i faite quand le statut l'a atteinte ; l'étape courante est la prochaine attendue
+    const st = [0, 1, 2, 3, 4].map((i) => {
+      const done = i === 0 || (i < 4 ? pos >= i : pos === 5)
+      return { done, current: !done && (i === pos + 1 || (i === 4 && pos >= 3)) }
+    })
+    return (
+      <ol className="req-steps">
+        {steps.map(({ Icon, label }, i) => (
+          <li key={i} className={st[i].done ? 'done' : st[i].current ? 'current' : ''}><span className="req-step-icon"><Icon size={18} /></span><small>{label}</small></li>
+        ))}
+      </ol>
+    )
+  }
   // Une étape par statut réel : chaque attente a sa propre étape
   const order = ['reservation', 'en_demande', 'en_preparation', 'preparee', 'en_livraison', 'livree']
   const pos = Math.max(0, order.indexOf(['recuperee', 'terminee'].includes(status) ? 'livree' : status))
@@ -181,4 +204,9 @@ export function KitIcon({ size = 16 }) {
       <rect x="10" y="10" width="4" height="4" rx="1" fill="#fff7ed" />
     </svg>
   )
+}
+
+// Animation : la bière Super Bock (même visuel que l'onglet Animations)
+export function AnimIcon({ size = 20 }) {
+  return <img className="nav-img" src="/icones/animations.svg" width={size} height={size} alt="" style={{ width: size, height: size }} />
 }

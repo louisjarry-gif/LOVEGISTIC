@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { supabase, q, humanError } from '../lib/supabase'
 import { uploadPhoto, uploadBlob } from '../lib/upload'
 import { articleName, fmtDateTime, personName, STATES, stateLabel } from '../lib/format'
-import { Modal, Field, ErrorBox, Thumb } from './ui.jsx'
+import { Modal, Field, ErrorBox, Thumb, PhotoGrid } from './ui.jsx'
 import SignaturePad from './SignaturePad.jsx'
 
 // Logistique : lancer la livraison (régisseur + véhicule obligatoires)
@@ -123,30 +123,119 @@ export function AssignmentCard({ a, profiles }) {
   if (!a) return null
   return (
     <div className="card internal-card no-print">
-      <h3>🔒 Livraison (interne Keemia)</h3>
-      <p>Régisseur : <strong>{personName(profiles[a.regisseur_id])}</strong>{profiles[a.regisseur_id]?.phone && ` · ${profiles[a.regisseur_id].phone}`}</p>
-      <p>Véhicule : <strong>{a.vehicle_label}</strong></p>
-      <p className="muted small">Attribuée le {fmtDateTime(a.assigned_at)}{a.delivered_at && ` · livrée le ${fmtDateTime(a.delivered_at)}`}</p>
+      <h3>🔒 Livraison et récupération (interne Keemia)</h3>
+      {a.regisseur_id && <>
+        <p>Régisseur livraison : <strong>{personName(profiles[a.regisseur_id])}</strong>{profiles[a.regisseur_id]?.phone && ` · ${profiles[a.regisseur_id].phone}`}</p>
+        <p>Véhicule : <strong>{a.vehicle_label}</strong></p>
+        <p className="muted small">Attribuée le {fmtDateTime(a.assigned_at)}{a.delivered_at && ` · livrée le ${fmtDateTime(a.delivered_at)}`}</p>
+      </>}
+      {a.pickup_regisseur_id && <p>Récupération : <strong>{personName(profiles[a.pickup_regisseur_id])}</strong>{a.pickup_done_at ? <span className="muted small"> · faite le {fmtDateTime(a.pickup_done_at)}</span> : <span className="muted small"> · à faire</span>}</p>}
     </div>
   )
 }
 
-// Preuve de livraison (visible par le client)
+// Preuve de livraison et photos de récupération (visibles par le client)
 export function DeliveryProof({ proof }) {
-  if (!proof?.delivered_at) return null
-  const photos = (proof.photos || []).map((url, i) => ({ id: i, url }))
+  if (!proof?.delivered_at && !proof?.pickup_done_at) return null
   return (
-    <div className="card">
-      <h3>✍️ Preuve de livraison</h3>
-      <p className="muted small">Livrée le {fmtDateTime(proof.delivered_at)}{proof.signer_name && ` · réceptionnée par ${proof.signer_name}`}</p>
-      {proof.signature_url && <img className="signature-img" src={proof.signature_url} alt="Signature" />}
-      {proof.note && <p className="note">💬 {proof.note}</p>}
-      {photos.length > 0 && (
-        <div className="photo-grid">
-          {photos.map((p) => <a key={p.id} href={p.url} target="_blank" rel="noreferrer"><Thumb photos={[p]} size={96} /></a>)}
+    <>
+      {proof.delivered_at && (
+        <div className="card">
+          <h3>✍️ Preuve de livraison</h3>
+          <p className="muted small">Livrée le {fmtDateTime(proof.delivered_at)}{proof.signer_name && ` · réceptionnée par ${proof.signer_name}`}</p>
+          {proof.signature_url && <img className="signature-img" src={proof.signature_url} alt="Signature" />}
+          {proof.note && <p className="note">💬 {proof.note}</p>}
+          <PhotoGrid urls={proof.photos} />
         </div>
       )}
-    </div>
+      {proof.pickup_done_at && (
+        <div className="card">
+          <h3>📦 Récupération sur site</h3>
+          <p className="muted small">Récupérée le {fmtDateTime(proof.pickup_done_at)}</p>
+          {proof.pickup_note && <p className="note">💬 {proof.pickup_note}</p>}
+          <PhotoGrid urls={proof.pickup_photos} />
+        </div>
+      )}
+    </>
+  )
+}
+
+// Logistique : confier la récupération à un régisseur
+export function AssignPickupModal({ r, onClose, onDone }) {
+  const [regs, setRegs] = useState(null)
+  const [reg, setReg] = useState('')
+  const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    q(supabase.from('profiles').select('*').eq('role', 'regisseur').eq('active', true).order('last_name')).then(setRegs).catch((e) => setError(e.message))
+  }, [])
+  async function submit() {
+    if (!reg) return setError('Choisis un régisseur.')
+    setBusy(true); setError(null)
+    const { error } = await supabase.rpc('assign_pickup', { p_id: r.id, p_regisseur: reg })
+    setBusy(false)
+    if (error) setError(humanError(error)); else onDone()
+  }
+  return (
+    <Modal title="Confier la récupération" onClose={onClose}>
+      <p className="muted small">Le régisseur verra la récupération dans « Mes missions ». Sur place, il saisit la quantité récupérée pour chaque référence et peut ajouter des photos. La logistique contrôle ensuite le retour au dépôt.</p>
+      <ErrorBox error={error} />
+      <Field label="Régisseur" required>
+        <select value={reg} onChange={(e) => setReg(e.target.value)}>
+          <option value="">— Choisir —</option>
+          {(regs || []).map((p) => <option key={p.id} value={p.id}>{personName(p)}</option>)}
+        </select>
+      </Field>
+      <div className="actions">
+        <button className="btn ghost" onClick={onClose}>Annuler</button>
+        <button className="btn primary" disabled={busy} onClick={submit}>Confier la récupération</button>
+      </div>
+    </Modal>
+  )
+}
+
+// Sur site : quantité récupérée par référence + photos facultatives
+export function PickupModal({ r, stock, onClose, onDone }) {
+  const lines = r.request_lines.filter((l) => l.qty_pickup > 0)
+  const [qty, setQty] = useState(() => Object.fromEntries(lines.map((l) => [l.id, l.qty_pickup])))
+  const [files, setFiles] = useState([])
+  const [note, setNote] = useState('')
+  const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
+  async function submit() {
+    setBusy(true); setError(null)
+    try {
+      const urls = []
+      for (const f of files) urls.push(await uploadPhoto(f, `pickups/${r.id}`))
+      const { error } = await supabase.rpc('validate_pickup', { p_id: r.id, p_lines: lines.map((l) => ({ line_id: l.id, qty: Math.max(0, +qty[l.id] || 0) })), p_photos: urls, p_note: note })
+      if (error) throw error
+      onDone()
+    } catch (err) { setError(humanError(err)) } finally { setBusy(false) }
+  }
+  return (
+    <Modal title="Valider la récupération sur site" onClose={onClose} wide>
+      <p className="muted small">Compte ce que tu récupères pour chaque référence. La logistique refera le contrôle (quantités et état) au retour au dépôt.</p>
+      <ErrorBox error={error} />
+      {lines.map((l) => {
+        const a = stock.byId[l.article_id] || { name_fr: '?', reference: '?', photos: [] }
+        const n = +qty[l.id] || 0
+        return (
+          <div key={l.id} className={'prep-line' + (n !== l.qty_pickup ? ' diff' : '')}>
+            <div className="prep-head">
+              <Thumb photos={a.photos} size={40} />
+              <div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · prévu : <b>{l.qty_pickup}</b></div></div>
+              <label className="small">Récupéré <input className="tiny-input" type="number" min="0" value={qty[l.id]} onChange={(e) => setQty({ ...qty, [l.id]: e.target.value })} /></label>
+            </div>
+          </div>
+        )
+      })}
+      <label className="btn small">📷 Photos (facultatif) · {files.length}<input type="file" accept="image/*" multiple hidden onChange={(e) => setFiles([...files, ...e.target.files])} /></label>
+      <Field label="Remarque (facultatif)"><textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+      <div className="actions">
+        <button className="btn ghost" onClick={onClose}>Annuler</button>
+        <button className="btn primary" disabled={busy} onClick={submit}>{busy ? 'Envoi…' : '✓ Récupération effectuée'}</button>
+      </div>
+    </Modal>
   )
 }
 

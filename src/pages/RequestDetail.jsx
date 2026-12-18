@@ -4,19 +4,20 @@ import { supabase, q, humanError } from '../lib/supabase'
 import { useAsync } from '../lib/useAsync'
 import { loadStock, loadSites, loadProfiles } from '../lib/data'
 import { useAuth } from '../lib/auth.jsx'
-import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel, STATUS, RETURN_MODES } from '../lib/format'
-import { Loading, ErrorBox, StatusBadge, Thumb, Modal, StateDot } from '../components/ui.jsx'
+import { articleName, fmtDateTime, personName, unitCode, STATES, stateLabel, STATUS, RETURN_MODES, statusInfo, fmtDates } from '../lib/format'
+import { Loading, ErrorBox, StatusBadge, Thumb, Modal, StateDot, PhotoGrid, Field } from '../components/ui.jsx'
 import ArticleSearch from '../components/ArticleSearch.jsx'
-import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon, KeemiaIcon, KitIcon, DevisIcon, WarehouseIcon } from '../components/Icons.jsx'
+import { DeliveryIcon, PickupIcon, RequestSteps, ParcelIcon, KeemiaIcon, KitIcon, DevisIcon, WarehouseIcon, AnimIcon } from '../components/Icons.jsx'
 import { ArticleDocs } from '../components/ui.jsx'
-import { StartDeliveryModal, ValidateDeliveryModal, AddPhotosButton, AssignmentCard, DeliveryProof, ReceptionModal } from '../components/Delivery.jsx'
+import { StartDeliveryModal, ValidateDeliveryModal, AddPhotosButton, AssignmentCard, DeliveryProof, ReceptionModal, AssignPickupModal, PickupModal } from '../components/Delivery.jsx'
+import { uploadPhoto } from '../lib/upload'
 import { QUOTE_STATUS, fmtEur } from '../lib/format'
 import { t, confirmT } from '../lib/i18n.jsx'
 
 export default function RequestDetail() {
   const { id } = useParams()
   const nav = useNavigate()
-  const { isStaff, isRegisseur, profile, readOnly, canQuote } = useAuth()
+  const { isStaff, isRegisseur, isAnimateur, isChef, profile, readOnly, canQuote } = useAuth()
   const [error, setError] = useState(null)
   const [modal, setModal] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -31,11 +32,12 @@ export default function RequestDetail() {
       supabase.rpc('requests_needing_transfer').then((x) => (x.data || []).filter((t) => t.request_id === id)),
     ])
     r.request_lines.sort((a, b) => a.position - b.position)
-    return { r, events, stock, sites: Object.fromEntries(sites.map((s) => [s.id, s])), profiles, assign, proof, quotes, transfers }
+    const animType = r.animation_type_id ? await supabase.from('animation_types').select('*').eq('id', r.animation_type_id).maybeSingle().then((x) => x.data) : null
+    return { r, events, stock, sites: Object.fromEntries(sites.map((s) => [s.id, s])), profiles, assign, proof, quotes, transfers, animType }
   }, [id])
 
   if (!data) return <div className="page"><ErrorBox error={loadError} /><Loading /></div>
-  const { r, events, stock, sites, profiles, assign, proof, quotes, transfers } = data
+  const { r, events, stock, sites, profiles, assign, proof, quotes, transfers, animType } = data
   const multiDepot = stock.depots.length > 1
   const defDepot = stock.depots.find((d) => d.is_default) || stock.depots[0]
   const reqDepot = stock.depots.find((d) => d.id === r.depot_id) || defDepot
@@ -53,6 +55,21 @@ export default function RequestDetail() {
   const activeQuotes = quotes.filter((x) => !['remplacee', 'refusee'].includes(x.status))
   const manuals = [...new Map(r.request_lines.map((l) => stock.byId[l.article_id]).filter((a) => a?.manual_url).map((a) => [a.id, a])).values()]
   const myDelivery = isRegisseur && assign?.regisseur_id === profile.id
+  const myPickup = isRegisseur && assign?.pickup_regisseur_id === profile.id
+  const pickupWithin24h = assign?.pickup_done_at && Date.now() - new Date(assign.pickup_done_at).getTime() < 864e5
+  const isAnim = r.kind === 'animation'
+  const canAnimCP = isAnim && (isStaff || isChef)
+  const myAnim = isAnim && r.animateur_id === profile.id
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' })
+  const animStarted = isAnim && r.animation_dates?.[0] && today > r.animation_dates[0]
+  const animateurs = Object.values(profiles).filter((p) => p.role === 'animateur' && p.active)
+  async function rpc(fn, args, confirmMsg) {
+    if (confirmMsg && !confirmT(confirmMsg)) return
+    setBusy(true); setError(null)
+    const { error } = await supabase.rpc(fn, args)
+    setBusy(false)
+    if (error) setError(humanError(error)); else reload()
+  }
   const within24h = assign?.delivered_at && Date.now() - new Date(assign.delivered_at).getTime() < 864e5
 
   // Matériel pas encore disponible au dépôt (bloque la préparation)
@@ -76,7 +93,7 @@ export default function RequestDetail() {
   }
 
   async function stepBack() {
-    const label = STATUS[r.status]?.label
+    const label = statusInfo(r.status, r.kind).label
     if (!confirmT("Revenir à l'étape précédente ?\n\nLa demande quitte le statut « {label} ». Si du stock avait été sorti ou réintégré à cette étape, il est remis comme avant.", { label: t(label) })) return
     setBusy(true); setError(null)
     const { error } = await supabase.rpc('step_back_request', { p_id: r.id })
@@ -91,10 +108,11 @@ export default function RequestDetail() {
     if (error) setError(humanError(error)); else nav('/demandes', { replace: true })
   }
 
-  const editable = !isRegisseur && !readOnly && !['en_livraison', 'livree', 'recuperee', 'terminee', 'annulee'].includes(r.status)
-  const canCancel = editable && !(isDepot && r.status !== 'en_livraison') && (isStaff || ['client', 'chef_projet'].includes(profile.role) || r.created_by === profile.id)
+  const editable = !isRegisseur && !readOnly && !['en_livraison', 'livree', 'recuperee', 'terminee', 'annulee'].includes(r.status) && !animStarted
+  const canCancel = editable && !(isDepot && r.status !== 'en_livraison') && (isStaff || ['client', 'chef_projet'].includes(profile.role) || r.created_by === profile.id || (isAnim && profile.role === 'client_com'))
   const canDelete = !isRegisseur && !readOnly && !['livree', 'recuperee'].includes(r.status) && !(isDepot && r.status === 'terminee') &&
     (isStaff || (r.created_by === profile.id && ['reservation', 'en_demande', 'annulee'].includes(r.status)))
+  const hasDeclared = r.request_lines.some((l) => l.declared)
   const ds = sites[r.delivery_site_id]
   const ps = sites[r.pickup_site_id]
   const change = r.modified_since_ack && r.last_change
@@ -104,7 +122,7 @@ export default function RequestDetail() {
       <div className="page-head">
         <div>
           <h1>{r.title}</h1>
-          <p className="muted">Créée par {personName(profiles[r.created_by])} le {fmtDateTime(r.created_at)} · {isDepot ? 'Livraison au dépôt Keemia' : isRetrait ? 'Mise à disposition au dépôt' : r.period_mode === 'periode' ? 'Evénement périodique' : 'Ponctuelle'}{r.request_groups?.name && <> · 🎪 <span data-no-translate>{r.request_groups.name}</span></>}{r.budgets?.name && <> · 💶 Budget <span data-no-translate>{r.budgets.name}</span></>}</p>
+          <p className="muted">Créée par {personName(profiles[r.created_by])} le {fmtDateTime(r.created_at)} · {isAnim ? 'Animation' : isDepot ? 'Livraison au dépôt Keemia' : isRetrait ? 'Mise à disposition au dépôt' : r.period_mode === 'periode' ? 'Evénement périodique' : 'Ponctuelle'}{r.request_groups?.name && <> · 🎪 <span data-no-translate>{r.request_groups.name}</span></>}{r.budgets?.name && <> · 💶 Budget <span data-no-translate>{r.budgets.name}</span></>}</p>
         </div>
         <StatusBadge status={r.status} kind={r.kind} />
       </div>
@@ -151,6 +169,57 @@ export default function RequestDetail() {
         </div>
       )}
 
+      {myPickup && (
+        <div className="card action-card no-print">
+          <h3>Ma récupération</h3>
+          <div className="actions left">
+            {r.status === 'livree' && <button className="btn primary big" onClick={() => setModal('pickup')}>📦 Valider la récupération (quantités)</button>}
+            {r.status === 'recuperee' && pickupWithin24h && (
+              <>
+                <PickupPhotosButton r={r} onDone={reload} />
+                <button className="btn ghost" disabled={busy} onClick={stepBack}>↩ Revenir en arrière (corriger les quantités)</button>
+                <span className="muted small">Modifiable pendant 24 h après la validation.</span>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {myAnim && (
+        <div className="card action-card no-print">
+          <h3><AnimIcon size={22} /> Mon animation</h3>
+          {r.status === 'en_preparation' && <p className="muted">La logistique prépare le matériel. Tu seras prévenu(e) quand il sera prêt au dépôt.</p>}
+          {r.status === 'preparee' && <p>Le matériel est prêt au dépôt. Vérifie que tu as bien reçu <strong>tout le matériel listé ci-dessous</strong>, puis confirme.</p>}
+          {r.status === 'livree' && <p>Après l'animation, indique le matériel qu'il te reste (réutilisable et consommables) et remplis le compte rendu.</p>}
+          {r.status === 'recuperee' && <p className="muted">Retour déclaré : la logistique va le vérifier.</p>}
+          <div className="actions left">
+            {r.status === 'preparee' && <button className="btn primary big" disabled={busy} onClick={() => rpc('confirm_animation_receipt', { p_id: r.id, p_note: '' }, "Confirmer que tu as bien reçu tout le matériel listé ?")}>✅ J'ai bien reçu tout le matériel</button>}
+            {r.status === 'livree' && <button className="btn primary big" onClick={() => setModal('declare')}>📝 Déclarer le matériel restant et le compte rendu</button>}
+          </div>
+        </div>
+      )}
+
+      {canAnimCP && (
+        <div className="card action-card no-print">
+          <h3>Chef de projet Keemia</h3>
+          {r.status === 'en_demande' && <p className="muted small">Valide la prise en compte : l'animation compte alors dans le quota et la logistique est prévenue pour la préparation. Pense à rattacher le devis.</p>}
+          <div className="actions left">
+            {r.status === 'en_demande' && <button className="btn primary" disabled={busy} onClick={() => setStatus('en_preparation')}>✓ Valider la prise en compte</button>}
+            {!['recuperee', 'terminee', 'annulee'].includes(r.status) && (
+              <label className="inline-field">Animateur / animatrice :{' '}
+                <select value={r.animateur_id || ''} disabled={busy || r.status === 'livree'} onChange={(e) => rpc('assign_animateur', { p_id: r.id, p_animateur: e.target.value || null })}>
+                  <option value="">— À affecter —</option>
+                  {animateurs.map((p) => <option key={p.id} value={p.id}>{personName(p)}</option>)}
+                </select>
+              </label>
+            )}
+            {animateurs.length === 0 && <span className="muted small">Aucun compte « Animateur » : invite-en un depuis l'Admin.</span>}
+            {isChef && !isStaff && r.status === 'en_preparation' && <button className="btn ghost" disabled={busy} onClick={stepBack}>↩ Revenir à l'étape précédente</button>}
+          </div>
+          {['en_preparation', 'preparee'].includes(r.status) && !r.animateur_id && <div className="warn-box small">Aucun animateur affecté : il faut en choisir un avant la remise du matériel.</div>}
+        </div>
+      )}
+
       {isStaff && isDepot && (
         <div className="card action-card no-print">
           <h3>Logistique Keemia</h3>
@@ -166,14 +235,19 @@ export default function RequestDetail() {
         <div className="card action-card no-print">
           <h3>Logistique Keemia</h3>
           <div className="actions left">
-            {r.status === 'en_demande' && <button className="btn primary" disabled={busy} onClick={() => setStatus('en_preparation')}>✓ Prendre en compte</button>}
+            {r.status === 'en_demande' && !isAnim && <button className="btn primary" disabled={busy} onClick={() => setStatus('en_preparation')}>✓ Prendre en compte</button>}
+            {r.status === 'en_demande' && isAnim && <span className="muted">En attente de validation par le chef de projet.</span>}
             {r.status === 'en_preparation' && r.has_delivery && <button className="btn primary" disabled={missing.length > 0} title={missing.length ? 'Matériel pas encore réapprovisionné' : ''} onClick={() => setModal('prepare')}>📦 Valider la préparation</button>}
             {r.status === 'en_preparation' && !r.has_delivery && <button className="btn primary" disabled={busy} onClick={() => setStatus('recuperee', 'Confirmer la récupération sur site ?')}>📦 Marquer comme récupérée</button>}
-            {r.status === 'preparee' && !isRetrait && <button className="btn primary" disabled={busy} onClick={() => setModal('start')}>🚚 Lancer la livraison (régisseur + véhicule)</button>}
+            {r.status === 'preparee' && isAnim && <button className="btn primary" disabled={busy || !r.animateur_id} title={r.animateur_id ? '' : "Affecte d'abord un animateur"} onClick={() => rpc('confirm_animation_receipt', { p_id: r.id, p_note: '' }, "Confirmer la remise de tout le matériel à l'animateur ?")}>🤝 Matériel remis à l'animateur</button>}
+            {r.status === 'livree' && isAnim && <button className="btn" onClick={() => setModal('declare')}>📝 Déclarer le retour à la place de l'animateur</button>}
+            {r.status === 'preparee' && !isRetrait && !isAnim && <button className="btn primary" disabled={busy} onClick={() => setModal('start')}>🚚 Lancer la livraison (régisseur + véhicule)</button>}
             {r.status === 'preparee' && isRetrait && <button className="btn keemia" disabled={busy} onClick={() => r.has_pickup ? setStatus('livree', 'Le client a récupéré le matériel au dépôt ?') : setStatus('terminee', 'Le client a récupéré le matériel au dépôt ? La demande sera clôturée.')}><KeemiaIcon size={16} /> Récupéré par le client</button>}
             {r.status === 'en_livraison' && <button className="btn primary" onClick={() => setModal('deliver')}>✍️ Valider la livraison</button>}
             {r.status === 'livree' && assign && <AddPhotosButton r={r} onDone={reload} />}
-            {r.status === 'livree' && r.has_pickup && <button className="btn primary" disabled={busy} onClick={() => setStatus('recuperee', isRetrait ? 'Le matériel a été rapporté au dépôt ?' : 'Confirmer la récupération sur site ?')}>📦 {isRetrait ? 'Matériel rapporté au dépôt' : 'Marquer comme récupérée'}</button>}
+            {r.status === 'livree' && r.has_pickup && isRetrait && <button className="btn primary" disabled={busy} onClick={() => setStatus('recuperee', 'Le matériel a été rapporté au dépôt ?')}>📦 Matériel rapporté au dépôt</button>}
+            {r.status === 'livree' && r.has_pickup && r.kind === 'evenement' && <button className="btn" onClick={() => setModal('assignPickup')}>👷 {assign?.pickup_regisseur_id ? 'Changer le régisseur de la récupération' : 'Confier la récupération à un régisseur'}</button>}
+            {r.status === 'livree' && r.has_pickup && r.kind === 'evenement' && <button className="btn primary" onClick={() => setModal('pickup')}>📦 Valider la récupération (quantités)</button>}
             {r.status === 'livree' && !r.has_pickup && <button className="btn primary" disabled={busy} onClick={() => setStatus('terminee', 'Clôturer cette demande (pas de retour prévu) ?')}>✓ Clôturer</button>}
             {r.status === 'recuperee' && <button className="btn primary" onClick={() => setModal('return')}>🔍 Contrôler le retour</button>}
             {r.status === 'reservation' && <span className="muted">Pré-réservation : pas encore envoyée par SuperBock.</span>}
@@ -240,8 +314,25 @@ export default function RequestDetail() {
           )}
         </div>
       )}
+      {isAnim && (
+        <div className="card anim-card">
+          <h3><AnimIcon size={24} /> Animation{animType && <> : <span data-no-translate>{animType.name}</span></>}</h3>
+          <p>📅 {(r.animation_dates || []).length > 1 ? 'Dates' : 'Date'} : <strong data-no-translate>{fmtDates(r.animation_dates)}</strong></p>
+          <p className="muted small">Le matériel réutilisable est réservé de la veille au lendemain{(r.animation_dates || []).length > 1 ? ' (dates enchaînées)' : ''}. Remise en main propre au dépôt.</p>
+          <p>🎤 Animateur / animatrice : <strong>{r.animateur_id ? personName(profiles[r.animateur_id]) : 'à affecter'}</strong>{r.received_at && <span className="muted small"> · matériel reçu le {fmtDateTime(r.received_at)}</span>}</p>
+          <SiteBlock site={ds} />
+        </div>
+      )}
+      {isAnim && r.animation_report && (r.animation_report.comment || r.animation_report.photos?.length > 0 || r.animation_report.participants) && (
+        <div className="card">
+          <h3>📝 Compte rendu de l'animation</h3>
+          {r.animation_report.participants && <p>👥 Participants : <strong>{r.animation_report.participants}</strong></p>}
+          {r.animation_report.comment && <p className="pre">{r.animation_report.comment}</p>}
+          <PhotoGrid urls={r.animation_report.photos} />
+        </div>
+      )}
       <div className="grid2">
-        {!isDepot && !isRetrait && r.has_delivery && (
+        {!isDepot && !isRetrait && !isAnim && r.has_delivery && (
           <div className="card">
             <h3><DeliveryIcon /> Livraison</h3>
             <p><strong>{fmtDateTime(r.delivery_at)}</strong></p>
@@ -250,7 +341,7 @@ export default function RequestDetail() {
             {r.delivery_comment && <p className="note">💬 {r.delivery_comment}</p>}
           </div>
         )}
-        {!isDepot && !isRetrait && r.has_pickup && (
+        {!isDepot && !isRetrait && !isAnim && r.has_pickup && (
           <div className="card">
             <h3><PickupIcon /> Récupération</h3>
             <p><strong>{fmtDateTime(r.pickup_at)}</strong></p>
@@ -264,7 +355,7 @@ export default function RequestDetail() {
       <div className="card">
         <h3>Matériel</h3>
         <table className="table">
-          <thead><tr><th></th><th>Article</th>{isStaff && multiDepot && !isDepot && <th>Dépôts</th>}{r.has_delivery && <th className="num">{isDepot ? 'Annoncé' : isRetrait ? 'Retiré' : 'Livré'}</th>}{r.has_pickup && <th className="num">{isRetrait ? 'À rapporter' : 'À récupérer'}</th>}<th>Détail</th></tr></thead>
+          <thead><tr><th></th><th>Article</th>{isStaff && multiDepot && !isDepot && <th>Dépôts</th>}{r.has_delivery && <th className="num">{isAnim ? 'Remis' : isDepot ? 'Annoncé' : isRetrait ? 'Retiré' : 'Livré'}</th>}{r.has_pickup && <th className="num">{isAnim ? 'À rendre' : isRetrait ? 'À rapporter' : 'À récupérer'}</th>}{hasDeclared && <th className="num">{isAnim ? 'Restant déclaré' : 'Récupéré'}</th>}<th>Détail</th></tr></thead>
           <tbody>
             {r.request_lines.map((l) => {
               const a = stock.byId[l.article_id] || { name_fr: '?', reference: '?', photos: [] }
@@ -272,10 +363,11 @@ export default function RequestDetail() {
               return (
                 <tr key={l.id} className={l.added_at_return ? 'row-added' : ''}>
                   <td><Thumb photos={u?.photos?.length ? u.photos : a.photos} size={40} /></td>
-                  <td>{a.pending && isStaff && <Link className="btn small warn float-right" to={`/stock/${a.id}`}>À valider</Link>}<strong>{articleName(a)}</strong><div className="muted small">{u ? unitCode(a, u) : a.individualized && !isDepot ? <>{a.reference} · <em>au choix de la logistique</em></> : a.reference}</div>{a.pending && <div><span className="tag-warn">Nouvel article à valider</span></div>}{l.comment && <div className="small">💬 {l.comment}</div>}</td>
+                  <td>{a.pending && isStaff && <Link className="btn small warn float-right" to={`/stock/${a.id}`}>À valider</Link>}{l.anim_role && <span className={'anim-role ' + l.anim_role}>{ANIM_ROLES[l.anim_role]}</span>}<strong>{a.is_kit && <KitIcon />} {articleName(a)}</strong><div className="muted small">{u ? unitCode(a, u) : a.individualized && !isDepot ? <>{a.reference} · <em>au choix de la logistique</em></> : a.reference}</div>{a.pending && <div><span className="tag-warn">Nouvel article à valider</span></div>}{l.comment && <div className="small">💬 {l.comment}</div>}</td>
                   {isStaff && multiDepot && !isDepot && <td className="small">{u ? (stock.depots.find((d) => d.id === u.depot_id) || defDepot)?.name : depotSplit(a)}</td>}
                   {r.has_delivery && <td className="num">{l.qty_delivery}{l.qty_requested != null && l.qty_requested !== l.qty_delivery && <div className="muted small nowrap" title="Quantité ajustée par la logistique à la préparation">demandé : {l.qty_requested}</div>}</td>}
                   {r.has_pickup && <td className="num">{l.qty_pickup}</td>}
+                  {hasDeclared && <td className="num">{declaredText(l, a, stock)}</td>}
                   <td className="small"><LineDetail l={l} a={a} stock={stock} /></td>
                 </tr>
               )
@@ -288,10 +380,10 @@ export default function RequestDetail() {
 
       <div className="actions no-print">
         <button className="btn ghost" onClick={() => window.print()}>🖨 Imprimer / PDF</button>
-        {!isDepot && !isRegisseur && !readOnly && <Link className="btn ghost" to={`/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>}
-        {editable && (isStaff || ['client', 'chef_projet'].includes(profile.role) || r.created_by === profile.id) && (
+        {!isDepot && !isRegisseur && !readOnly && <Link className="btn ghost" to={isAnim ? `/animations/demande?from=${r.id}` : `/demandes/nouvelle?from=${r.id}`}>Dupliquer</Link>}
+        {editable && (isStaff || ['client', 'chef_projet'].includes(profile.role) || r.created_by === profile.id || (isAnim && profile.role === 'client_com')) && (
           <>
-            <Link className="btn primary" to={isDepot ? `/depot/${r.id}/modifier` : `/demandes/${r.id}/modifier`}>{r.status === 'reservation' ? 'Modifier / envoyer à Keemia' : 'Modifier'}</Link>
+            <Link className="btn primary" to={isAnim ? `/animations/demande/${r.id}` : isDepot ? `/depot/${r.id}/modifier` : `/demandes/${r.id}/modifier`}>{r.status === 'reservation' ? 'Modifier / envoyer à Keemia' : 'Modifier'}</Link>
           </>
         )}
       </div>
@@ -307,7 +399,7 @@ export default function RequestDetail() {
         </div>
       )}
 
-      {!isRegisseur && !isDepot && (canQuote || quotes.length > 0) && (
+      {!isRegisseur && !isAnimateur && !isDepot && (canQuote || quotes.length > 0) && (
         <div className="card no-print">
           <h3><DevisIcon size={24} /> Devis</h3>
           {quotes.length === 0 && <p className="muted small">Aucun devis pour cette demande.</p>}
@@ -350,6 +442,9 @@ export default function RequestDetail() {
       {modal === 'start' && <StartDeliveryModal r={r} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
       {modal === 'deliver' && <ValidateDeliveryModal r={r} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
       {modal === 'receive' && <ReceptionModal r={r} stock={stock} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
+      {modal === 'pickup' && <PickupModal r={r} stock={stock} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
+      {modal === 'assignPickup' && <AssignPickupModal r={r} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
+      {modal === 'declare' && <DeclareModal r={r} stock={stock} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
       {modal === 'return' && <ReturnModal r={r} stock={stock} onClose={() => setModal(null)} onDone={() => { setModal(null); reload() }} />}
       <button className="link no-print" onClick={() => nav(-1)}>← Retour</button>
     </div>
@@ -480,13 +575,14 @@ function ReturnModal({ r, stock, onClose, onDone }) {
   const [rows, setRows] = useState(() => lines.map((l) => {
     const a = stock.byId[l.article_id]
     if (a.is_kit) {
-      return { line_id: l.id, article_id: a.id, kits: 0, comment: '', components: Object.fromEntries(a.components.map((c) => [c.article_id, { bon: c.return_mode === 'doit' ? l.qty_pickup * c.qty : 0, moyen: 0, mauvais: 0, hs: 0 }])) }
+      const dc = l.declared?.components
+      return { line_id: l.id, article_id: a.id, kits: 0, comment: '', components: Object.fromEntries(a.components.map((c) => [c.article_id, { bon: dc ? (+dc[c.article_id] || 0) : c.return_mode === 'doit' ? l.qty_pickup * c.qty : 0, moyen: 0, mauvais: 0, hs: 0 }])) }
     }
     if (a.individualized) {
       const ids = l.prepared?.units || (l.unit_id ? [l.unit_id] : [])
       return { line_id: l.id, article_id: a.id, units: ids.map((id) => ({ id, returned: true, state: stock.unitById[id]?.state || 'bon' })), comment: '' }
     }
-    return { line_id: l.id, article_id: a.id, bon: l.qty_pickup, moyen: 0, mauvais: 0, hs: 0, comment: '' }
+    return { line_id: l.id, article_id: a.id, bon: l.declared?.qty ?? l.qty_pickup, moyen: 0, mauvais: 0, hs: 0, comment: '' }
   }))
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -507,6 +603,7 @@ function ReturnModal({ r, stock, onClose, onDone }) {
 
   return (
     <Modal title="Contrôle du retour" onClose={onClose} wide>
+      {r.request_lines.some((l) => l.declared) && <p className="note small">Les quantités sont pré-remplies avec ce qui a été déclaré sur le terrain ({r.kind === 'animation' ? "par l'animateur" : 'par le régisseur'}). Recompte et corrige si besoin.</p>}
       <p className="muted">Contrôle ligne par ligne ce qui est revenu et dans quel état. Seul ce qui est validé ici est réintégré au stock. Les écarts sont envoyés au client.</p>
       <ErrorBox error={error} />
       {rows.map((x, i) => {
@@ -520,7 +617,7 @@ function ReturnModal({ r, stock, onClose, onDone }) {
           <div key={i} className={'prep-line' + (diff ? ' diff' : '')}>
             <div className="prep-head">
               <Thumb photos={a.photos} size={40} />
-              <div className="grow"><strong>{x.extra && '➕ '}{articleName(a)}</strong><div className="muted small">{a.reference} · prévu : {planned} · revenu : {back}</div></div>
+              <div className="grow"><strong>{x.extra && '➕ '}{articleName(a)}</strong><div className="muted small">{a.reference} · prévu : {planned}{l?.declared && <> · déclaré sur le terrain : <b>{l.declared.qty}</b></>} · revenu : {back}</div></div>
               {x.extra && <button className="icon-btn" onClick={() => setRows(rows.filter((_, j) => j !== i))}>🗑</button>}
             </div>
             {a.individualized ? (
@@ -597,5 +694,105 @@ function KitReturn({ x, a, planned, stock, onChange }) {
       })}
       <input className="small-input" placeholder="Commentaire" value={x.comment} onChange={(e) => onChange({ comment: e.target.value })} />
     </div>
+  )
+}
+
+const ANIM_ROLES = { materiel: 'Matériel réutilisable', kit: 'Kit consommables', supplementaire: 'Sur demande' }
+
+function declaredText(l, a, stock) {
+  if (!l.declared) return ''
+  if (l.declared.components) return Object.entries(l.declared.components).filter(([, n]) => +n > 0).map(([id, n]) => `${n} ${articleName(stock.byId[id]) || '?'}`).join(', ') || '0'
+  return l.declared.qty ?? ''
+}
+
+// Photos ajoutées après la récupération (24 h pour le régisseur)
+function PickupPhotosButton({ r, onDone }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  async function add(list) {
+    setBusy(true); setError(null)
+    try {
+      const urls = []
+      for (const f of list) urls.push(await uploadPhoto(f, `pickups/${r.id}`))
+      const { error } = await supabase.rpc('add_pickup_photos', { p_id: r.id, p_photos: urls })
+      if (error) throw error
+      onDone()
+    } catch (err) { setError(humanError(err)) } finally { setBusy(false) }
+  }
+  return (
+    <>
+      <label className="btn">{busy ? 'Envoi…' : '📷 Ajouter des photos'}<input type="file" accept="image/*" multiple hidden onChange={(e) => add([...e.target.files])} /></label>
+      <ErrorBox error={error} />
+    </>
+  )
+}
+
+// Fin d'animation : matériel restant (réutilisable et consommables) + compte rendu facultatif
+function DeclareModal({ r, stock, onClose, onDone }) {
+  const lines = r.request_lines.filter((l) => l.qty_delivery > 0)
+  const [vals, setVals] = useState(() => Object.fromEntries(lines.map((l) => {
+    const a = stock.byId[l.article_id]
+    if (a?.is_kit) return [l.id, { components: Object.fromEntries(a.components.map((c) => [c.article_id, 0])) }]
+    return [l.id, { qty: l.qty_pickup }]
+  })))
+  const [comment, setComment] = useState(r.animation_report?.comment || '')
+  const [participants, setParticipants] = useState(r.animation_report?.participants || '')
+  const [files, setFiles] = useState([])
+  const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
+  async function submit() {
+    setBusy(true); setError(null)
+    try {
+      const urls = [...(r.animation_report?.photos || [])]
+      for (const f of files) urls.push(await uploadPhoto(f, `animations/${r.id}`))
+      const p_lines = lines.map((l) => {
+        const v = vals[l.id]
+        return v.components ? { line_id: l.id, components: Object.fromEntries(Object.entries(v.components).map(([k, n]) => [k, Math.max(0, +n || 0)])) } : { line_id: l.id, qty: Math.max(0, +v.qty || 0) }
+      })
+      const { error } = await supabase.rpc('declare_animation_return', { p_id: r.id, p_lines, p_report: { comment, participants, photos: urls } })
+      if (error) throw error
+      onDone()
+    } catch (err) { setError(humanError(err)) } finally { setBusy(false) }
+  }
+  return (
+    <Modal title="Fin d'animation : matériel restant" onClose={onClose} wide>
+      <p className="muted small">Indique ce qu'il te reste après l'animation. Le matériel réutilisable doit normalement revenir en entier. Pour les kits, compte les consommables restants : ils retourneront dans le stock pour constituer de nouveaux kits. La logistique vérifiera tout au dépôt.</p>
+      <ErrorBox error={error} />
+      {lines.map((l) => {
+        const a = stock.byId[l.article_id] || { name_fr: '?', reference: '?', photos: [], components: [] }
+        const v = vals[l.id]
+        if (v.components) return (
+          <div key={l.id} className="prep-line">
+            <div className="prep-head"><Thumb photos={a.photos} size={40} /><div className="grow"><strong><KitIcon /> {articleName(a)}</strong><div className="muted small">{a.reference} · {l.qty_delivery} kit(s) reçu(s) · consommables restants :</div></div></div>
+            {a.components.map((c) => {
+              const b = stock.byId[c.article_id]
+              return (
+                <div key={c.article_id} className="decl-comp">
+                  <div className="small grow"><strong>{articleName(b)}</strong> <span className="muted">{b?.reference} · reçu : {l.qty_delivery * c.qty}</span></div>
+                  <label className="small">Restant <input className="tiny-input" type="number" min="0" value={v.components[c.article_id]} onChange={(e) => setVals({ ...vals, [l.id]: { components: { ...v.components, [c.article_id]: e.target.value } } })} /></label>
+                </div>
+              )
+            })}
+          </div>
+        )
+        return (
+          <div key={l.id} className={'prep-line' + ((+v.qty || 0) !== l.qty_pickup ? ' diff' : '')}>
+            <div className="prep-head">
+              <Thumb photos={a.photos} size={40} />
+              <div className="grow"><strong>{articleName(a)}</strong><div className="muted small">{a.reference} · reçu : {l.qty_delivery}{l.qty_pickup > 0 && <> · à rendre : <b>{l.qty_pickup}</b></>}</div></div>
+              <label className="small">Restant <input className="tiny-input" type="number" min="0" value={v.qty} onChange={(e) => setVals({ ...vals, [l.id]: { qty: e.target.value } })} /></label>
+            </div>
+          </div>
+        )
+      })}
+      <h4>📝 Compte rendu (facultatif)</h4>
+      <Field label="Nombre de participants"><input type="number" min="0" value={participants} onChange={(e) => setParticipants(e.target.value)} /></Field>
+      <Field label="Commentaire"><textarea rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Déroulé, ambiance, remarques…" /></Field>
+      <label className="btn small">📷 Photos · {files.length + (r.animation_report?.photos?.length || 0)}<input type="file" accept="image/*" multiple hidden onChange={(e) => setFiles([...files, ...e.target.files])} /></label>
+      <div className="actions">
+        <button className="btn ghost" onClick={onClose}>Annuler</button>
+        <button className="btn primary" disabled={busy} onClick={submit}>{busy ? 'Envoi…' : '✓ Envoyer le retour à la logistique'}</button>
+      </div>
+    </Modal>
   )
 }

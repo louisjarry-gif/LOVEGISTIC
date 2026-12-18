@@ -14,17 +14,23 @@ import { useAsync } from '../lib/useAsync'
 import { STATUS, statusInfo } from '../lib/format'
 import { Loading, ErrorBox } from '../components/ui.jsx'
 import MaterialPlanning from './MaterialPlanning.jsx'
+import AnimationPlanning from './AnimationPlanning.jsx'
+import { useAuth } from '../lib/auth.jsx'
 
 export default function Planning() {
-  const [tab, setTab] = useState(() => sessionStorage.getItem('planning-tab') || 'events')
+  const { isClientCom } = useAuth()
+  const [saved, setTab] = useState(() => sessionStorage.getItem('planning-tab') || 'events')
+  // Super Bock commercial : uniquement le planning des animations
+  const tab = isClientCom ? 'animations' : saved
   const pick = (t) => { sessionStorage.setItem('planning-tab', t); setTab(t) }
   return (
     <div className="page wide">
       <div className="tabs-inline">
-        <button className={tab === 'events' ? 'active' : ''} onClick={() => pick('events')}>Planning des évènements</button>
-        <button className={tab === 'material' ? 'active' : ''} onClick={() => pick('material')}>Planning du matériel</button>
+        {!isClientCom && <button className={tab === 'events' ? 'active' : ''} onClick={() => pick('events')}>Planning des évènements</button>}
+        {!isClientCom && <button className={tab === 'material' ? 'active' : ''} onClick={() => pick('material')}>Planning du matériel</button>}
+        <button className={tab === 'animations' ? 'active' : ''} onClick={() => pick('animations')}>Planning des animations</button>
       </div>
-      {tab === 'events' ? <EventsPlanning /> : <MaterialPlanning />}
+      {tab === 'events' ? <EventsPlanning /> : tab === 'material' ? <MaterialPlanning /> : <AnimationPlanning />}
     </div>
   )
 }
@@ -46,7 +52,7 @@ function EventsPlanning() {
     const ev = []
     const siteName = (id) => data.sites.find((s) => s.id === id)?.name || ''
     for (const r of data.requests) {
-      if (r.status === 'annulee') continue
+      if (r.status === 'annulee' || r.kind === 'animation') continue
       if (status && r.status !== status) continue
       if (!showPast && r.status === 'terminee') continue
       if (site && r.delivery_site_id !== site && r.pickup_site_id !== site) continue

@@ -4,7 +4,7 @@ import { Field, ErrorBox } from './ui.jsx'
 
 const EMPTY = { name: '', address: '', postal_code: '', city: '', contact_name: '', phone: '', hours: '', email: '', comments: '' }
 
-export default function SiteForm({ site, onSaved, onCancel }) {
+export default function SiteForm({ site, onSaved, onCancel, usage = 'evenement' }) {
   const [f, setF] = useState({ ...EMPTY, ...(site || {}) })
   const [favorite, setFavorite] = useState(site ? site.favorite : true)
   const [error, setError] = useState(null)
@@ -20,7 +20,7 @@ export default function SiteForm({ site, onSaved, onCancel }) {
       if (site?.id) saved = await q(supabase.from('sites').update(payload).eq('id', site.id).select().single())
       else {
         const { data: { user } } = await supabase.auth.getUser()
-        saved = await q(supabase.from('sites').insert({ ...payload, created_by: user.id }).select().single())
+        saved = await q(supabase.from('sites').insert({ ...payload, usage, created_by: user.id }).select().single())
       }
       const { data: { user } } = await supabase.auth.getUser()
       if (favorite) await supabase.from('site_favorites').upsert({ user_id: user.id, site_id: saved.id })

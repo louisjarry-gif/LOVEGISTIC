@@ -26,11 +26,14 @@ export default function Layout({ children }) {
   }, [profile.id])
 
   const tabs = isRegisseur ? [
-    { to: '/missions', label: 'Mes livraisons', icon: <TruckIcon size={18} /> },
-  ] : isAnimateur ? [] : isClientCom ? [
+    { to: '/missions', label: 'Mes missions', icon: <TruckIcon size={18} /> },
+  ] : isAnimateur ? [
+    { to: '/mes-animations', label: 'Mes animations', icon: <img className="nav-img" src="/icones/animations.svg" alt="" /> },
+  ] : isClientCom ? [
     { to: '/animations', label: 'Animations', icon: <img className="nav-img" src="/icones/animations.svg" alt="" /> },
     { to: '/demandes', label: 'Demandes', icon: '📋' },
     { to: '/sites', label: 'Sites', icon: '📍' },
+    { to: '/planning', label: 'Planning', icon: '📅' },
   ] : [
     { to: '/superbock', label: 'Superstock', icon: <img className="nav-img" src="/icones/superstock.svg" alt="" /> },
     { to: '/animations', label: 'Animations', icon: <img className="nav-img" src="/icones/animations.svg" alt="" /> },

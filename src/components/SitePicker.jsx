@@ -3,9 +3,11 @@ import { supabase } from '../lib/supabase'
 import { Modal } from './ui.jsx'
 import SiteForm from './SiteForm.jsx'
 
-export default function SitePicker({ sites, value, onChange, onSitesChanged }) {
+export default function SitePicker({ sites: all, value, onChange, onSitesChanged, usage = 'evenement' }) {
   const [creating, setCreating] = useState(false)
-  const site = sites.find((s) => s.id === value)
+  const site = all.find((s) => s.id === value)
+  // Sites Événements et sites Animations sont séparés (on garde le site déjà choisi)
+  const sites = all.filter((s) => (s.usage || 'evenement') === usage || s.id === value)
   const favs = sites.filter((s) => s.favorite)
   const others = sites.filter((s) => !s.favorite)
 
@@ -39,7 +41,7 @@ export default function SitePicker({ sites, value, onChange, onSitesChanged }) {
       )}
       {creating && (
         <Modal title="Nouveau site" onClose={() => setCreating(false)}>
-          <SiteForm onCancel={() => setCreating(false)} onSaved={(s) => { setCreating(false); onSitesChanged().then(() => onChange(s.id)) }} />
+          <SiteForm usage={usage} onCancel={() => setCreating(false)} onSaved={(s) => { setCreating(false); onSitesChanged().then(() => onChange(s.id)) }} />
         </Modal>
       )}
     </div>

@@ -20,6 +20,9 @@ import Quotes from './pages/Quotes.jsx'
 import QuoteEdit from './pages/QuoteEdit.jsx'
 import Missions from './pages/Missions.jsx'
 import Refacturation from './pages/Refacturation.jsx'
+import Animations from './pages/Animations.jsx'
+import AnimationRequestEdit from './pages/AnimationRequestEdit.jsx'
+import MyAnimations from './pages/MyAnimations.jsx'
 
 export default function App() {
   const { session, profile, recovery, isStaff, isAdmin, isRegisseur, isClientCom, isChef, isOffice, isAnimateur, readOnly } = useAuth()
@@ -47,7 +50,9 @@ export default function App() {
       <Routes>
         <Route path="/profil" element={<Profile />} />
         <Route path="/notifications" element={<Notifications />} />
-        <Route path="*" element={<div className="page"><div className="card no-access"><h2>Bienvenue {profile.first_name}</h2><p>Ton accès Animateur (Keemia) est créé. Les fonctionnalités qui te sont destinées arrivent bientôt.</p></div></div>} />
+        <Route path="/mes-animations" element={<MyAnimations />} />
+        <Route path="/demandes/:id" element={<RequestDetail />} />
+        <Route path="*" element={<Navigate to="/mes-animations" replace />} />
       </Routes>
     </Layout>
   )
@@ -56,7 +61,10 @@ export default function App() {
     <Layout>
       <Routes>
         <Route path="/" element={<Navigate to="/animations" replace />} />
-        <Route path="/animations" element={<Catalogue animations />} />
+        <Route path="/animations" element={<Animations />} />
+        <Route path="/animations/demande" element={<AnimationRequestEdit />} />
+        <Route path="/animations/demande/:id" element={<AnimationRequestEdit />} />
+        <Route path="/planning" element={<Planning />} />
         <Route path="/demandes" element={<Requests />} />
         <Route path="/demandes/nouvelle" element={<RequestEdit />} />
         <Route path="/demandes/:id" element={<RequestDetail />} />
@@ -73,7 +81,9 @@ export default function App() {
     <Layout>
       <Routes>
         <Route path="/" element={<Navigate to="/superbock" replace />} />
-        <Route path="/animations" element={<Catalogue animations />} />
+        <Route path="/animations" element={<Animations />} />
+        {!readOnly && <Route path="/animations/demande" element={<AnimationRequestEdit />} />}
+        {!readOnly && <Route path="/animations/demande/:id" element={<AnimationRequestEdit />} />}
         <Route path="/superbock" element={<Catalogue />} />
         <Route path="/demandes" element={<Requests />} />
         {!readOnly && <Route path="/demandes/nouvelle" element={<RequestEdit />} />}

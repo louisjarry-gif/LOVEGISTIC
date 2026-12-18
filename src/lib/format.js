@@ -17,8 +17,20 @@ const RETRAIT = {
   livree: { label: 'Récupérée au dépôt (retour attendu)', color: '#059669' },
   recuperee: { label: 'Rapportée au dépôt, retour à contrôler', color: '#65a30d' },
 }
+// Animations : validation par le chef de projet, remise à l'animateur, retour déclaré puis vérifié
+export const ANIMATION_STATUS = {
+  en_demande: { label: 'À valider par le chef de projet', color: '#d97706' },
+  en_preparation: { label: 'Validée, en préparation', color: '#2563eb' },
+  preparee: { label: 'Prête, à remettre à l\'animateur', color: '#0891b2' },
+  livree: { label: 'Matériel remis à l\'animateur', color: '#059669' },
+  recuperee: { label: 'Retour déclaré, à vérifier', color: '#65a30d' },
+  terminee: { label: 'Terminée', color: '#6b7280' },
+}
 export const statusInfo = (status, kind) => (kind === 'depot' && status === 'terminee' ? { label: 'Réceptionnée', color: '#059669' }
-  : (kind === 'retrait' && RETRAIT[status]) || STATUS[status] || { label: status, color: '#999' })
+  : (kind === 'retrait' && RETRAIT[status]) || (kind === 'animation' && ANIMATION_STATUS[status]) || STATUS[status] || { label: status, color: '#999' })
+export const ANIM_PURPLE = '#7c3aed'
+// Dates d'animation lisibles : « 23/12/2026, 24/12/2026 »
+export const fmtDates = (ds) => (ds || []).map((d) => d.split('-').reverse().join('/')).join(', ')
 export const KEEMIA_BLUE = '#058499'
 // Créneaux d'ouverture du dépôt (minutes depuis minuit) : 9h30-12h30 et 14h-18h
 export const DEPOT_SLOTS = [[570, 750], [840, 1080]]

@@ -9,13 +9,15 @@ import SiteForm from '../components/SiteForm.jsx'
 import { t, confirmT } from '../lib/i18n.jsx'
 
 export default function Sites() {
-  const { isStaff } = useAuth()
+  const { isStaff, isClientCom } = useAuth()
+  const [usage, setUsage] = useState(() => sessionStorage.getItem('sites-tab') || (isClientCom ? 'animation' : 'evenement'))
+  const pick = (u) => { sessionStorage.setItem('sites-tab', u); setUsage(u) }
   const { data, error, reload } = useAsync(loadSites)
   const [edit, setEdit] = useState(null)
   const [search, setSearch] = useState('')
   const [onlyFav, setOnlyFav] = useState(false)
 
-  const list = useMemo(() => (data || []).filter((s) => (!onlyFav || s.favorite) && normalize(`${s.name} ${s.city} ${s.address} ${s.contact_name}`).includes(normalize(search))), [data, search, onlyFav])
+  const list = useMemo(() => (data || []).filter((s) => (s.usage || 'evenement') === usage && (!onlyFav || s.favorite) && normalize(`${s.name} ${s.city} ${s.address} ${s.contact_name}`).includes(normalize(search))), [data, search, onlyFav, usage])
 
   async function toggleFav(s) {
     const { data: { user } } = await supabase.auth.getUser()
@@ -34,7 +36,11 @@ export default function Sites() {
     <div className="page">
       <div className="page-head">
         <h1>Sites</h1>
-        <button className="btn primary" onClick={() => setEdit({})}>+ Nouveau site</button>
+        <button className="btn primary" onClick={() => setEdit({})}>+ Nouveau site {usage === 'animation' ? "d'animation" : "d'événement"}</button>
+      </div>
+      <div className="tabs-inline">
+        <button className={usage === 'evenement' ? 'active' : ''} onClick={() => pick('evenement')}>Sites Événements</button>
+        <button className={usage === 'animation' ? 'active' : ''} onClick={() => pick('animation')}>Sites Animations</button>
       </div>
       <div className="toolbar">
         <input className="search" type="search" placeholder="Rechercher un site…" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -66,7 +72,7 @@ export default function Sites() {
       )}
       {edit && (
         <Modal title={edit.id ? 'Modifier le site' : 'Nouveau site'} onClose={() => setEdit(null)}>
-          <SiteForm site={edit.id ? edit : null} onCancel={() => setEdit(null)} onSaved={() => { setEdit(null); reload() }} />
+          <SiteForm usage={usage} site={edit.id ? edit : null} onCancel={() => setEdit(null)} onSaved={() => { setEdit(null); reload() }} />
         </Modal>
       )}
     </div>

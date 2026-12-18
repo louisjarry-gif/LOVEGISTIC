@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../lib/auth.jsx'
+import { ArticleModal } from './Catalogue.jsx'
 import { loadStock, loadRequests } from '../lib/data'
 import { useAsync } from '../lib/useAsync'
 import { articleName, catLabel, statusInfo, unitCode, fmtDateTime } from '../lib/format'
@@ -8,29 +10,29 @@ import { Loading, ErrorBox, Empty } from '../components/ui.jsx'
 
 // Planning du matériel : une ligne par article réservable (ou par référence individualisée),
 // rangée par sous-catégorie, avec les réservations des demandes sur une frise.
-const DAY = 86400000
-const VIEWS = { semaine: 'Semaine', mois: 'Mois', trois: '3 mois' }
+export const DAY = 86400000
+export const VIEWS = { semaine: 'Semaine', mois: 'Mois', trois: '3 mois' }
 // Largeur fixe par jour : on fait défiler plutôt que de tout compresser
-const PX_DAY = { semaine: 130, mois: 46, trois: 30 }
+export const PX_DAY = { semaine: 130, mois: 46, trois: 30 }
 
 
-const startOfDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x }
-const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x }
-const addMonths = (d, n) => { const x = new Date(d); x.setMonth(x.getMonth() + n); return x }
+export const startOfDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x }
+export const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x }
+export const addMonths = (d, n) => { const x = new Date(d); x.setMonth(x.getMonth() + n); return x }
 
-function alignStart(view, d) {
+export function alignStart(view, d) {
   const x = startOfDay(d)
   if (view === 'semaine') return addDays(x, -((x.getDay() + 6) % 7))
   if (view === 'mois' || view === 'trois') { x.setDate(1); return x }
   return x
 }
-function rangeEnd(view, s) {
+export function rangeEnd(view, s) {
   if (view === 'jour') return addDays(s, 1)
   if (view === 'semaine') return addDays(s, 7)
   if (view === 'mois') return addMonths(s, 1)
   return addMonths(s, 3)
 }
-function shift(view, s, dir) {
+export function shift(view, s, dir) {
   if (view === 'jour') return addDays(s, dir)
   if (view === 'semaine') return addDays(s, 7 * dir)
   if (view === 'mois') return addMonths(s, dir)
@@ -38,7 +40,7 @@ function shift(view, s, dir) {
 }
 
 // Répartit les barres qui se chevauchent sur plusieurs « couloirs »
-function lanes(bars) {
+export function lanes(bars) {
   const ends = []
   for (const b of [...bars].sort((x, y) => x.start - y.start)) {
     let i = ends.findIndex((e) => e <= b.start)
@@ -52,6 +54,10 @@ function lanes(bars) {
 export default function MaterialPlanning() {
   const nav = useNavigate()
   const { lang } = useLang()
+  const { isStaff, isChef } = useAuth()
+  const [sheet, setSheet] = useState(null)
+  // Clic sur l'article : fiche article (Keemia) ou fiche du catalogue (Super Bock)
+  const openArticle = (a) => (isStaff || isChef ? nav(`/stock/${a.id}`) : setSheet(a))
   const { data, error } = useAsync(async () => {
     const [stock, requests] = await Promise.all([loadStock(), loadRequests()])
     return { stock, requests }
@@ -80,25 +86,43 @@ export default function MaterialPlanning() {
   const articles = useMemo(() => (data ? data.stock.list.filter((a) => a.reservable && !a.pending) : []), [data])
   const categories = useMemo(() => [...new Set(articles.map((a) => a.category))].sort((x, y) => catLabel(x, lang).localeCompare(catLabel(y, lang))), [articles, lang])
 
-  // Réservations par article et par référence individualisée
+  // Réservations par article et par référence individualisée.
+  // Sortie sans retour = un seul jour « −X » (rouge) ; récupération seule = un seul jour « +X » (vert).
   const bookings = useMemo(() => {
-    const byArt = {}, byUnit = {}
-    if (!data) return { byArt, byUnit }
+    const byArt = {}, byUnit = {}, moves = {}
+    if (!data) return { byArt, byUnit, moves }
+    const today = startOfDay(new Date()).getTime()
     for (const r of data.requests) {
-      if (r.status === 'annulee' || r.kind === 'depot' || !r.has_delivery) continue
+      if (r.status === 'annulee' || r.kind === 'depot') continue
+      const notOut = ['reservation', 'en_demande', 'en_preparation'].includes(r.status)
+      for (const l of r.request_lines || []) {
+        // Mouvements à venir (le stock du jour tient déjà compte de ce qui est préparé)
+        if (r.has_delivery && notOut && l.qty_delivery > 0 && r.delivery_at && new Date(r.delivery_at).getTime() >= today) (moves[l.article_id] ||= []).push({ t: new Date(r.delivery_at).getTime(), q: -l.qty_delivery, r })
+        if (r.has_pickup && l.qty_pickup > 0 && r.pickup_at && !['recuperee', 'terminee'].includes(r.status) && new Date(r.pickup_at).getTime() >= today) (moves[l.article_id] ||= []).push({ t: new Date(r.pickup_at).getTime(), q: l.qty_pickup, r })
+      }
+      if (!r.has_delivery) {
+        if (r.has_pickup && r.pickup_at) {
+          const t = startOfDay(r.pickup_at).getTime()
+          for (const l of r.request_lines || []) if (l.qty_pickup > 0) (byArt[l.article_id] ||= []).push({ r, start: t, end: t + DAY, move: 'in', qty: l.qty_pickup })
+        }
+        continue
+      }
       const s = new Date(r.delivery_at || r.created_at).getTime()
       const open = !(r.has_pickup && r.pickup_at)
-      const e = open ? Math.max(s + DAY, end.getTime() + DAY) : new Date(r.pickup_at).getTime()
       for (const l of r.request_lines || []) {
         if (!(l.qty_delivery > 0)) continue
         const units = l.unit_id ? [l.unit_id] : (l.prepared?.units || [])
-        const bar = { r, start: s, end: Math.max(e, s + 3600000), open, qty: l.qty_delivery }
+        const noReturn = open || !(l.qty_pickup > 0)
+        const bar = noReturn
+          ? { r, start: startOfDay(s).getTime(), end: startOfDay(s).getTime() + DAY, move: 'out', qty: l.qty_delivery }
+          : { r, start: s, end: Math.max(new Date(r.pickup_at).getTime(), s + 3600000), qty: l.qty_delivery }
         if (units.length) for (const u of units) (byUnit[u] ||= []).push({ ...bar, qty: 1 })
         else (byArt[l.article_id] ||= []).push(bar)
       }
     }
-    return { byArt, byUnit }
-  }, [data, end])
+    for (const k of Object.keys(moves)) moves[k].sort((a, b) => a.t - b.t)
+    return { byArt, byUnit, moves }
+  }, [data])
 
   // Lignes : sous-catégorie > article > références
   const groups = useMemo(() => {
@@ -111,7 +135,7 @@ export default function MaterialPlanning() {
     return Object.entries(g).sort(([x], [y]) => x.localeCompare(y)).map(([name, list]) => {
       const rows = []
       for (const a of list.sort((x, y) => articleName(x, lang).localeCompare(articleName(y, lang)))) {
-        rows.push({ key: a.id, label: articleName(a, lang), sub: a.reference, bars: bookings.byArt[a.id] || [], article: true, st: a.stock })
+        rows.push({ key: a.id, label: articleName(a, lang), sub: a.reference, bars: bookings.byArt[a.id] || [], article: true, st: a.stock, a, moves: bookings.moves[a.id] || [] })
         if (a.individualized) for (const u of a.units.filter((x) => x.active).sort((x, y) => x.num - y.num)) {
           rows.push({ key: u.id, label: String(u.num).padStart(3, '0'), sub: unitCode(a, u), bars: bookings.byUnit[u.id] || [], unit: true })
         }
@@ -182,17 +206,24 @@ export default function MaterialPlanning() {
                   <span className="mp-left">{closed[g.name] ? '⊞' : '⊟'} <span data-no-translate>{g.name}</span></span>
                 </button>
                 {!closed[g.name] && g.rows.map((row) => {
-                  const bars = row.bars.filter((b) => b.end > start.getTime() && b.start < end.getTime())
+                  // un repère d'un jour prend la place de son libellé (140 px)
+                  const bars = row.bars.filter((b) => b.end > start.getTime() && b.start < end.getTime()).map((b) => (b.move ? { ...b, end: b.start + Math.max(1, Math.ceil(140 / pxDay)) * DAY } : { ...b }))
                   const n = lanes(bars)
                   return (
                     <div key={row.key} className={'mp-row' + (row.unit ? ' unit' : '')} style={{ minHeight: 10 + n * 24 }}>
                       <div className="mp-left" title={row.sub}>
-                        <div className="mp-name"><span data-no-translate>{row.label}</span>{row.article && <small className="muted" data-no-translate>{row.sub}</small>}</div>
+                        <div className="mp-name">{row.article ? <button type="button" className="link" title="Ouvrir la fiche article" onClick={() => openArticle(row.a)} data-no-translate>{row.label}</button> : <span data-no-translate>{row.label}</span>}{row.article && <small className="muted" data-no-translate>{row.sub}</small>}</div>
                         {row.st && (
-                          <div className="mp-dispo">
+                          <div className="mp-dispo" title="Stock du jour">
                             <b>{row.st.good + row.st.medium} dispo</b>
                             <small>{row.st.good} bon · {row.st.medium} moyen</small>
                             {row.st.bad > 0 && <small className="bad">+ {row.st.bad} mauvais</small>}
+                            {row.moves.length > 0 && (
+                              <div className="mp-moves" title="Prochains mouvements">
+                                {row.moves.slice(0, 3).map((m, i) => <span key={i} className={m.q < 0 ? 'out' : 'in'} data-no-translate>{m.q > 0 ? '+' : '−'}{Math.abs(m.q)} · {new Date(m.t).toLocaleDateString(lang === 'fr' ? 'fr-FR' : lang === 'pt' ? 'pt-PT' : 'en-GB', { day: 'numeric', month: 'short' })}</span>)}
+                                {row.moves.length > 3 && <span className="more">+ {row.moves.length - 3} autres</span>}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -200,6 +231,16 @@ export default function MaterialPlanning() {
                         {ticks.map((k) => <i key={k.t} className={'mp-line' + (k.we ? ' we' : '') + (k.first ? ' first' : '')} style={{ left: px(k.t), width: pxDay }} />)}
                         {now >= start.getTime() && now < end.getTime() && <i className="mp-now" style={{ left: px(now) }} />}
                         {bars.map((b, i) => {
+                          if (b.move) {
+                            const l = Math.max(0, px(b.start))
+                            return (
+                              <button key={i} type="button" className={'mp-move ' + b.move} style={{ left: l, width: Math.max(pxDay, 140), top: 5 + b.lane * 24 }}
+                                title={`${b.r.title} · ${b.move === 'out' ? 'sortie sans retour' : 'récupération'} · ${b.qty} pièce(s) · ${fmtDateTime(b.move === 'out' ? b.r.delivery_at : b.r.pickup_at)}`}
+                                onClick={() => nav(`/demandes/${b.r.id}`)}>
+                                {b.move === 'out' ? '−' : '+'}{b.qty} <span data-no-translate>{b.r.title}</span>
+                              </button>
+                            )
+                          }
                           const st = statusInfo(b.r.status, b.r.kind)
                           const l = Math.max(0, px(b.start)), rgt = Math.min(width, px(b.end))
                           return (
@@ -220,6 +261,7 @@ export default function MaterialPlanning() {
         </div>
         </div>
       )}
+      {sheet && data && <ArticleModal a={sheet} stock={data.stock} lang={lang} onClose={() => setSheet(null)} />}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { STATES, statusInfo } from '../lib/format'
 
 export function Modal({ title, onClose, children, wide }) {
@@ -113,5 +113,49 @@ export function ArticleDocs({ a, only }) {
     <div className="doc-links">
       {docs.map((d) => <a key={d.url} className="doc-link" href={d.url} target="_blank" rel="noreferrer">{d.label}<small data-no-translate>{d.name}</small></a>)}
     </div>
+  )
+}
+
+// Photos en plein écran dans l'appli : flèches, glisser à gauche / à droite, Échap pour fermer
+export function Lightbox({ photos, index = 0, onClose }) {
+  const [i, setI] = useState(index)
+  const n = photos.length
+  const go = (d) => setI((x) => (x + d + n) % n)
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); if (e.key === 'ArrowRight') go(1); if (e.key === 'ArrowLeft') go(-1) }
+    window.addEventListener('keydown', onKey)
+    document.body.style.overflow = 'hidden'
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = '' }
+  })
+  const touch = useRef(null)
+  const p = photos[i]
+  if (!p) return null
+  return (
+    <div className="lightbox" onClick={(e) => e.target === e.currentTarget && onClose()}
+      onTouchStart={(e) => { touch.current = e.touches[0].clientX }}
+      onTouchEnd={(e) => { const dx = e.changedTouches[0].clientX - (touch.current ?? e.changedTouches[0].clientX); touch.current = null; if (Math.abs(dx) > 40) go(dx < 0 ? 1 : -1) }}>
+      <img src={p.url} alt="" onClick={(e) => e.stopPropagation()} />
+      <button type="button" className="lb-close" onClick={onClose} aria-label="Fermer">✕</button>
+      {n > 1 && <>
+        <button type="button" className="lb-nav prev" onClick={() => go(-1)} aria-label="Photo précédente">‹</button>
+        <button type="button" className="lb-nav next" onClick={() => go(1)} aria-label="Photo suivante">›</button>
+        <span className="lb-count">{i + 1} / {n}</span>
+      </>}
+    </div>
+  )
+}
+
+// Vignettes qui s'ouvrent dans la visionneuse
+export function PhotoGrid({ urls, size = 96 }) {
+  const [open, setOpen] = useState(null)
+  const photos = (urls || []).map((u, i) => (typeof u === 'string' ? { id: i, url: u } : u))
+  if (!photos.length) return null
+  return (
+    <>
+      <div className="photo-grid">
+        {photos.map((p, i) => <Thumb key={p.id ?? i} photos={[p]} size={size} onClick={() => setOpen(i)} />)}
+      </div>
+      {open != null && <Lightbox photos={photos} index={open} onClose={() => setOpen(null)} />}
+    </>
   )
 }

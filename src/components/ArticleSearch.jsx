@@ -3,7 +3,7 @@ import { articleName, normalize } from '../lib/format'
 import { Thumb } from './ui.jsx'
 
 // Champ de recherche pour ajouter un article à une demande
-export default function ArticleSearch({ stock, onPick, filter, placeholder = 'Ajouter un article (nom ou référence)…' }) {
+export default function ArticleSearch({ stock, onPick, filter, placeholder = 'Ajouter un article (nom ou référence)…', hideStock }) {
   const [s, setS] = useState('')
   const results = useMemo(() => {
     const n = normalize(s).trim()
@@ -23,7 +23,7 @@ export default function ArticleSearch({ stock, onPick, filter, placeholder = 'Aj
             <button type="button" key={a.id} onClick={() => { onPick(a); setS('') }}>
               <Thumb photos={a.photos} size={36} />
               <span className="grow">{articleName(a)}<br /><small className="muted">{a.reference}</small></span>
-              <small>{a.total} en stock</small>
+              {!hideStock && <small>{a.total} en stock</small>}
             </button>
           ))}
         </div>

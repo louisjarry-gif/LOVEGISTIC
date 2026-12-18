@@ -15,7 +15,7 @@ const T = {
   fr: { search: 'Rechercher un article (ex. : frigo, parasol, ecocup…)', all: 'Tout', empty: 'Afficher les articles épuisés', inStock: 'en stock', add: 'Ajouter à ma sélection', units: 'Références individualisées', choose: 'Choisir', chosen: 'Sélectionné', qty: 'Quantité', selection: 'Ma sélection', create: 'Créer la demande', noResult: 'Aucun article ne correspond à ta recherche.', out: 'Sorti', anyUnit: 'Ou laisser Keemia choisir les références :', dims: 'Dimensions', weight: 'Poids', length: 'L', width: 'l', height: 'H', bad: 'Contient des pièces en mauvais état' },
 }
 
-export default function Catalogue({ animations }) {
+export default function Catalogue({ animations, embedded }) {
   const { data, error } = useStock()
   const { isStaff, isClientCom } = useAuth()
   const { data: area } = useAsync(() => (animations ? Promise.resolve(null) : supabase.rpc('storage_summary').then((r) => r.data)), [animations])
@@ -53,8 +53,8 @@ export default function Catalogue({ animations }) {
   }, [filtered, categories])
 
   return (
-    <div className="page">
-      <section className="hero">
+    <div className={embedded ? '' : 'page'}>
+      {!embedded && <section className="hero">
         <div>
           {animations ? <>
             <h1><em>Animations</em> - Kits Super Bock</h1>
@@ -64,7 +64,7 @@ export default function Catalogue({ animations }) {
             <p>Consulte le matériel disponible et prépare tes demandes de livraison et de récupération.</p>
           </>}
         </div>
-      </section>
+      </section>}
 
       <div className="toolbar sticky">
         <input className="search" type="search" placeholder={t.search} value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -114,7 +114,7 @@ export default function Catalogue({ animations }) {
   )
 }
 
-function ArticleModal({ a, stock, lang, t, onClose }) {
+export function ArticleModal({ a, stock, lang, t = T.fr, onClose }) {
   const { readOnly } = useAuth()
   const selection = useCart()
   const [qty, setQty] = useState(1)
