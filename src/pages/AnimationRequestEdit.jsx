@@ -78,8 +78,7 @@ export default function AnimationRequestEdit() {
     for (const g of check.gear || []) alerts.push(`${g.name} : ${g.available} disponible(s) sur ${g.requested} nécessaire(s) à ces dates${g.conflicts?.length ? ` (déjà pris par ${g.conflicts.map((c) => c.title).join(', ')})` : ''}.`)
   }
 
-  async function submit(e) {
-    e.preventDefault()
+  async function submit() {
     if (!f.type) return setError("Choisis le type d'animation.")
     if (!f.site) return setError("Choisis le site de l'animation.")
     if (n === 0) return setError("Indique au moins une date d'animation.")
@@ -97,7 +96,7 @@ export default function AnimationRequestEdit() {
 
   const site = sites.find((s) => s.id === f.site)
   return (
-    <form className="page narrow" onSubmit={submit}>
+    <div className="page narrow">
       <h1><AnimIcon size={28} /> {editing ? "Modifier l'animation" : "Demande d'animation"}</h1>
       {editing && r && ['en_preparation', 'preparee'].includes(r.status) && <div className="warn-box small">Cette animation est déjà validée{r.status === 'preparee' ? ' et préparée' : ''} : la modifier la renvoie au chef de projet pour validation{r.status === 'preparee' ? ' et le matériel sera préparé à nouveau' : ''}.</div>}
       <ErrorBox error={error} />
@@ -171,9 +170,9 @@ export default function AnimationRequestEdit() {
 
       <div className="actions">
         <button type="button" className="btn ghost" onClick={() => nav(-1)}>Annuler</button>
-        <button className="btn primary" disabled={busy}>{busy ? 'Envoi…' : editing ? 'Enregistrer les modifications' : 'Envoyer la demande'}</button>
+        <button type="button" className="btn primary" disabled={busy} onClick={submit}>{busy ? 'Envoi…' : editing ? 'Enregistrer les modifications' : 'Envoyer la demande'}</button>
       </div>
       {profile.role === 'client_com' && <p className="muted small">La demande part au chef de projet Keemia pour validation.</p>}
-    </form>
+    </div>
   )
 }

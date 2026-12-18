@@ -208,5 +208,5 @@ export function KitIcon({ size = 16 }) {
 
 // Animation : la bière Super Bock (même visuel que l'onglet Animations)
 export function AnimIcon({ size = 20 }) {
-  return <img className="nav-img" src="/icones/animations.svg" width={size} height={size} alt="" style={{ width: size, height: size }} />
+  return <img className="dir-img" src="/icones/animations.svg" width={size} height={size} alt="" style={{ width: size, height: size }} />
 }
