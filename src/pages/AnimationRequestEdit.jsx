@@ -75,7 +75,8 @@ export default function AnimationRequestEdit() {
   if (check) {
     if (check.quota_left < check.needed) alerts.push(`Quota insuffisant : ${check.quota_left} animation(s) restante(s) pour ${check.needed} demandée(s).`)
     if (check.has_kit && check.kits_built < check.needed) alerts.push(`Kits consommables : ${check.kits_built} prêt(s) pour ${check.needed} nécessaire(s)${check.kits_constituable ? ` (${check.kits_constituable} constituable(s) avec le stock)` : ''}.`)
-    for (const g of check.gear || []) alerts.push(`${g.name} : ${g.available} disponible(s) sur ${g.requested} nécessaire(s) à ces dates${g.conflicts?.length ? ` (déjà pris par ${g.conflicts.map((c) => c.title).join(', ')})` : ''}.`)
+    const gearIds = new Set((t?.gear || []).map((g) => g.article_id))
+    for (const g of check.gear || []) if (!gearIds.has(g.article_id)) alerts.push(`${g.name} (matériel en plus) : pas assez disponible à ces dates.`); else alerts.push(`${g.name} : ${g.available} disponible(s) sur ${g.requested} nécessaire(s) à ces dates${g.conflicts?.length ? ` (déjà pris par ${g.conflicts.map((c) => c.title).join(', ')})` : ''}.`)
   }
 
   async function submit() {

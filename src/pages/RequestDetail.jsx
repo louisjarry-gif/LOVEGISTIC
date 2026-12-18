@@ -671,7 +671,7 @@ function KitReturn({ x, a, planned, stock, onChange }) {
         <div className="grow"><strong><KitIcon /> {articleName(a)}</strong><div className="muted small">{a.reference} · kits sortis : {planned}</div></div>
         <label className="small">Kits revenus complets <input className="tiny-input" type="number" min="0" max={planned} value={x.kits} onChange={(e) => onChange({ kits: e.target.value })} /></label>
       </div>
-      <p className="muted small">Pièces revenues des {planned - kits} kit(s) incomplet(s) (elles retournent dans le stock de chaque article) :</p>
+      <p className="muted small">{planned === 0 ? 'Consommables restants (ils retournent dans le stock de chaque article) :' : `Pièces revenues des ${planned - kits} kit(s) incomplet(s) (elles retournent dans le stock de chaque article) :`}</p>
       {a.components.map((c) => {
         const b = stock.byId[c.article_id]
         if (!b) return null
