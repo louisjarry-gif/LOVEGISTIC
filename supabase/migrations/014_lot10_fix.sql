@@ -31,4 +31,4 @@ begin
 end $$;
 
 -- Nettoyage du test de récupération
-update public.request_assignments set pickup_regisseur_id = null, pickup_note = null, pickup_photos = '[]'::jsonb, pickup_assigned_at = null where request_id = 'bf0b06a0-5aa6-456c-8b63-67db876db41d';
+update public.request_assignments set pickup_regisseur_id = null, pickup_note = '', pickup_photos = '[]'::jsonb, pickup_assigned_at = null where request_id = 'bf0b06a0-5aa6-456c-8b63-67db876db41d';
